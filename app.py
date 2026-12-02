@@ -570,6 +570,17 @@ def make_hq_reports(jobs, levels, bases, d1, d2, sort=11, desc=False):
     return to_bytes(wb), previews, notes
 
 
+def range_text(a, b):
+    """17.11.2026 when a period is a single day, else '10.11.2026 to 16.11.2026'."""
+    return f"{a:%d.%m.%Y}" if a == b else f"{a:%d.%m.%Y} to {b:%d.%m.%Y}"
+
+
+def period_text_1(p1, p2):
+    if (p2[0] - p1[1]).days == 1:                                  # back-to-back periods -> one range
+        return range_text(p1[0], p2[1])
+    return f"{range_text(*p1)} + {range_text(*p2)}"
+
+
 def period_text(p1, p2):
     if (p2[0] - p1[1]).days == 1:                                  # back-to-back periods -> one range
         return f"{p1[0]:%d.%m.%Y} to {p2[1]:%d.%m.%Y}"
@@ -651,9 +662,10 @@ SAGE = PatternFill("solid", fgColor="E9EEDC")
 P1_TINT, P2_TINT = PatternFill("solid", fgColor="FFFFCC"), PatternFill("solid", fgColor="F4F7EC")
 
 
-def write_trio(ws, r0, title, name_heads, groups, table, tops):
+def write_trio(ws, r0, title, name_heads, groups, table, tops, fmts=None, dirn=None):
     """Row r0 = title, r0+1 = Period 1 / Period 2 / comparison labels (with dates), r0+2 = metric names.
     Columns: names | Period 1 metrics | Period 2 metrics | comparison of every metric."""
+    fmts, dirn = fmts or TRIO_FMT, dirn or DIRN
     npar, nm = len(name_heads), len(groups)
     ncols = npar + 3 * nm
     for col in range(1, ncols + 1):
@@ -677,11 +689,11 @@ def write_trio(ws, r0, title, name_heads, groups, table, tops):
             fmt = color = None
             if j >= npar:
                 b, g = divmod(j - npar, nm)
-                fmt = TRIO_FMT[j - npar]
+                fmt = fmts[j - npar]
                 if not last:
                     fill = (P1_TINT, P2_TINT, None)[b]
-                if b == 2 and DIRN[g] and abs(v) > 1e-9:
-                    fill, color = (GOOD, "006100") if v * DIRN[g] > 0 else (BAD, "9C0006")
+                if b == 2 and dirn[g] and abs(v) > 1e-9:
+                    fill, color = (GOOD, "006100") if v * dirn[g] > 0 else (BAD, "9C0006")
             c = cell_put(ws, r0 + 3 + k, j + 1, v, fill, last, fmt, color)
             if 0 < j < npar:
                 c.alignment = Alignment(horizontal="left", vertical="center")
@@ -732,15 +744,16 @@ def add_hq_comparison_sheets(wb, jobs, levels, bases, labels, ranges, sort=11, d
     return previews, notes
 
 
-def make_hq_workbook(P, D, levels, bases, sort=11, desc=False, on=1):
+def make_hq_workbook(P, D, levels, bases, sort=11, desc=False, on=1, groups=None, one_day=False):
     """P = {1: .., 2: .., 3: ..} period data from hq_read_period ({} if none); D = {k: (from, to)}.
     Sheet groups, in this order: each period's report, Period 2 vs Period 3 comparison, Period 2 + 3 addition
     (no comparison), then Period 1 compared with the added periods (or with Period 2 / Period 3 alone)."""
     wb = Workbook()
     wb.remove(wb.active)
     previews, notes = {}, []
-    names = {g[0]: g[1] for g in HQ_GROUPS}
-    txt = lambda t: f"{t[0]:%d.%m.%Y} to {t[1]:%d.%m.%Y}"
+    names = {g[0]: g[1] for g in (groups or HQ_GROUPS)}
+    txt = (lambda t: range_text(t[0], t[1])) if one_day else (lambda t: f"{t[0]:%d.%m.%Y} to {t[1]:%d.%m.%Y}")
+    ptxt = period_text_1 if one_day else period_text
     have = [k for k in (1, 2, 3) if P.get(k)]
 
     def keep(res):
@@ -775,11 +788,11 @@ def make_hq_workbook(P, D, levels, bases, sort=11, desc=False, on=1):
                 notes.append(f"{x[0]}: BOs file given for one period only - no BOs tables in the addition.")
             added[sh] = (x[0], x[1] + y[1], (x[2] + y[2]) if (x[2] and y[2]) else [], min(x[3], y[3]))
         keep(add_hq_report_sheets(wb, [(sh, *v) for sh, v in added.items()], levels, bases,
-                                  period_text(D[2], D[3]), sort, desc, "P2+P3 "))
+                                  ptxt(D[2], D[3]), sort, desc, "P2+P3 "))
     if P.get(1):                                                     # 6) Period 1 vs (Period 2 + 3, or 2, or 3)
         late = None
         if added is not None:
-            late, lab, pre, rng = added, "Period 2+3", "P1v(P2+P3) ", period_text(D[2], D[3])
+            late, lab, pre, rng = added, "Period 2+3", "P1v(P2+P3) ", ptxt(D[2], D[3])
         elif P.get(2) or P.get(3):
             k = 2 if P.get(2) else 3
             late, lab, pre, rng = P[k], f"Period {k}", f"P1vP{k} ", txt(D[k])
@@ -901,7 +914,7 @@ def make_text(kind, sec, fallback_date, target, mark, redir, ret):
         return "\n".join(f"* {n}\t{p}%" for n, p in hit) or "* None"
 
     show = lambda role: f"{sec['total'][role]}%" if sec["total"].get(role) is not None else "N/A"
-    out = [f"{cfg['head']} *{report_date(sec['title'], fallback_date)}*", "",
+    out = [f"{cfg['head']} *{sec.get('date_text') or report_date(sec['title'], fallback_date)}*", "",
            f"{cfg['target']} : {g(target)}%", f"* Successful Delivery: *{show('succ')}*"]
     if cfg["overall"]:
         out.append(f"* Overall Delivery: *{show('overall')}*")
@@ -1249,10 +1262,11 @@ def bench_val(txt):
         raise ValueError(f"Benchmark '{txt}' is not a number")
 
 
-def hq_ppt_pairs(P, D):
+def hq_ppt_pairs(P, D, one_day=False):
     """Comparisons that can be put on slides -> {label: (earlier products, later products, earlier dates, later dates)}.
     P = {1: .., 2: .., 3: ..} from hq_read_period; D = {k: (from, to)}."""
-    txt = lambda t: f"{t[0]:%d.%m.%Y} to {t[1]:%d.%m.%Y}"
+    txt = (lambda t: range_text(t[0], t[1])) if one_day else (lambda t: f"{t[0]:%d.%m.%Y} to {t[1]:%d.%m.%Y}")
+    ptxt = period_text_1 if one_day else period_text
     added = None
     if P.get(2) and P.get(3):
         added = {}
@@ -1262,7 +1276,7 @@ def hq_ppt_pairs(P, D):
                 added[sh] = (x[0], x[1] + y[1], (x[2] + y[2]) if (x[2] and y[2]) else [], min(x[3], y[3]))
     out = {}
     if P.get(1) and added:
-        out["Period 1 vs Period 2+3 (added)"] = (P[1], added, txt(D[1]), period_text(D[2], D[3]))
+        out["Period 1 vs Period 2+3 (added)"] = (P[1], added, txt(D[1]), ptxt(D[2], D[3]))
     for a, b in ((1, 2), (1, 3), (2, 3)):
         if P.get(a) and P.get(b):
             out[f"Period {a} vs Period {b}"] = (P[a], P[b], txt(D[a]), txt(D[b]))
@@ -1313,12 +1327,12 @@ def _ppt_slide(prs, title, tag, bench, labels, level, nh, rows, total, kind, tru
     delivery, npar = kind == "delivery", len(nh)
     parents = list(nh[2:])[::-1]                                          # child -> parent: Office | Sub Division | Division
     nn = 1 + len(parents)
-    tag_w, gap, tot_w = 1.85, 0.12, 12.55
+    tag_w, gap, tot_w = (1.85 if tag else 0.0), 0.12, 12.55
     btxt, bsize, bw = "", 12, 0.0
     if bench:
         btxt, bsize = (f"Benchmark: {bench}%", 14) if delivery else (f"Benchmark (Return+Redirection): {bench}%", 12)
         bw = len(btxt) * bsize * 0.0068 + 0.35
-    title_w = tot_w - tag_w - gap - ((bw + gap) if bench else 0)
+    title_w = tot_w - ((tag_w + gap) if tag else 0) - ((bw + gap) if bench else 0)
     tsize = 20
     while tsize > 14 and len(title) * tsize * 0.0063 > title_w - 0.3:
         tsize -= 1
@@ -1692,6 +1706,275 @@ def region_read_period(st, f, tag):
         if len(alls) < need or (bos and len(bos) < need):
             st.warning(f"{tag} - {rname}: only some of the files were uploaded, so the figures are incomplete.")
         out[sheet] = (rname, [read_region(x)[0] for x in alls], [read_region(x)[0] for x in bos], 0)
+    return out
+
+
+# ---------- 1m) NDC / DC D+0 reports: Brief + Detailed Excel, comparison slides and texts from the raw files ----------
+ND_PRODUCTS = ["NDCs", "DCs", "24 NDCs", "24 DCs", "24 NDC DC"]              # sheet order of the sample workbooks
+ND_CORE = {"NDCs": "Delivery Transit Analysis NDCs", "DCs": "Delivery Transit Analysis DCs",
+           "24 NDCs": "NDC (24 SP)- Delivery Transit Analysis", "24 DCs": "DCs (24 SP)- Delivery Transit Analysis",
+           "24 NDC DC": "NDCs/DCs (24 SP)- Delivery Transit Analysis"}
+ND_SLIDE = {"DCs": "IDC", "NDCs": "NDC", "24 DCs": "24 IDC", "24 NDCs": "24 NDC", "24 NDC DC": "24 NDC & IDC"}
+ND_SLIDE_ORDER = ["DCs", "NDCs", "24 DCs", "24 NDCs", "24 NDC DC"]
+ND_FILES = [("ndc_all", "NDCs - All Products file"), ("dc_all", "DCs - All Products file"),
+            ("ndc_24", "NDCs - 24 Speed Post file"), ("dc_24", "DCs - 24 Speed Post file")]
+ND_BENCH = {"DCs": ("85", "12"), "NDCs": ("90", "5"), "24 DCs": ("", ""), "24 NDCs": ("", ""), "24 NDC DC": ("", "")}
+ND_SORTS = ["As in the file", "D+0 Delivered % (best first)", "Redirection + Return % (best first)"]
+ND_TEXT_DEFAULTS = {"ndc": (95.0, 85.0, 5.0, 5.0), "dc": (95.0, 85.0, 5.0, 15.0), "24": (85.0, 85.0, 5.0, 10.0)}
+# metric = (heading, function of counts c = [received, invoiced, delivered, redirected, returned], format, good direction)
+ND_BRIEF = [("Invoiced", lambda c: c[1], "#,##0", 0),
+            ("D+0 Delivered", lambda c: c[2], "#,##0", 0),
+            ("D+0 Delivered %", lambda c: sd(c[2], c[1]), "0.00%", 1),
+            ("D+0 Redirected", lambda c: c[3], "#,##0", 0),
+            ("D+0 Redirected %", lambda c: sd(c[3], c[1]), "0.00%", -1),
+            ("D+0 Returned", lambda c: c[4], "#,##0", 0),
+            ("D+0 Returned %", lambda c: sd(c[4], c[1]), "0.00%", -1),
+            ("Redirection +Return", lambda c: c[3] + c[4], "#,##0", 0),
+            ("Redirection +Return %", lambda c: sd(c[3] + c[4], c[1]), "0.00%", -1)]
+ND_DETAILED = [("Received", lambda c: c[0], "#,##0", 0),
+               ("Invoiced", lambda c: c[1], "#,##0", 0),
+               ("Invoiced %", lambda c: sd(c[1], c[0]), "0.00%", 1),
+               ("D+0 Delivered", lambda c: c[2], "#,##0", 0),
+               ("D+0 Delivered %", lambda c: sd(c[2], c[1]), "0.00%", 1),
+               ("D+0 Redirected", lambda c: c[3], "#,##0", 0),
+               ("D+0 Redirected %", lambda c: sd(c[3], c[1]), "0.00%", -1),
+               ("D+0 Returned", lambda c: c[4], "#,##0", 0),
+               ("D+0 Returned %", lambda c: sd(c[4], c[1]), "0.00%", -1),
+               ("D+0 (Delivered+Returned+Redirected)", lambda c: c[2] + c[3] + c[4], "#,##0", 0),
+               ("D+0 (Delivered+Returned+Redirected) (Received) %", lambda c: sd(c[2] + c[3] + c[4], c[0]), "0.00%", 1),
+               ("D+0 (Delivered+Returned+Redirected) (Invoiced) %", lambda c: sd(c[2] + c[3] + c[4], c[1]), "0.00%", 1),
+               ("Redirection +Return", lambda c: c[3] + c[4], "#,##0", 0),
+               ("Redirection +Return %", lambda c: sd(c[3] + c[4], c[1]), "0.00%", -1)]
+ND_NAMES = ["S.No.", "Name of the Office", "Sub Division", "Division"]
+
+
+def nd_read_period(st, f, tag):
+    """Raw files of one period -> {product: {key: [office, [division, sub division], counts]}} (sheet order).
+    The 24 files have one row per product, so rows of the same office are added up. '24 NDC DC' = DCs then NDCs."""
+    aggs = {}
+    for slot, prod, kind in (("ndc_all", "NDCs", "NDC"), ("dc_all", "DCs", "DC"),
+                             ("ndc_24", "24 NDCs", "NDC"), ("dc_24", "24 DCs", "DC")):
+        fl = f.get(slot)
+        if not fl:
+            continue
+        rows, rank = read_hq(fl)
+        if rank < 2:
+            raise ValueError(f"{fl.name}: this is not an office level file (it has no office rows).")
+        types = {r["ot"].upper() for r in rows if r["ot"]}
+        if kind == "NDC" and types and "NDC" not in types:
+            st.warning(f"{tag}: {fl.name} does not look like an NDC file (Office Type: {', '.join(sorted(types))}).")
+        if kind == "DC" and "NDC" in types:
+            st.warning(f"{tag}: {fl.name} looks like an NDC file - did you put it in a DCs box?")
+        aggs[prod] = hq_aggregate(rows, "Office")
+    out = {p: aggs[p] for p in ("NDCs", "DCs", "24 NDCs", "24 DCs") if p in aggs}
+    if "24 NDCs" in aggs and "24 DCs" in aggs:
+        out["24 NDC DC"] = hq_add([aggs["24 DCs"], aggs["24 NDCs"]])
+    elif "24 NDCs" in aggs or "24 DCs" in aggs:
+        st.warning(f"{tag}: the '24 NDC DC' sheet needs both 24 files (NDCs and DCs) - skipped.")
+    return out
+
+
+def nd_items(d1, d2=None, sort=ND_SORTS[0]):
+    """Rows of one sheet -> [(office, sub division, division, counts period 1, counts period 2 or None)]."""
+    keys = list(d1) if d2 is None else list(d2) + [k for k in d1 if k not in d2]
+    zero, items = [0.0] * 5, []
+    for k in keys:
+        a, b = d1.get(k), (d2.get(k) if d2 is not None else None)
+        src = b or a
+        c1 = a[2] if a else zero
+        c2 = None if d2 is None else (b[2] if b else zero)
+        if not any(c1) and not (c2 and any(c2)):
+            continue
+        par = src[1]                                                   # [division, sub division]
+        items.append((src[0], par[1] if len(par) > 1 else "", par[0] if par else "", c1, c2))
+    last = lambda t: t[4] if t[4] is not None else t[3]
+    if sort == ND_SORTS[1]:
+        items.sort(key=lambda t: sd(last(t)[2], last(t)[1]), reverse=True)
+    elif sort == ND_SORTS[2]:
+        items.sort(key=lambda t: sd(last(t)[3] + last(t)[4], last(t)[1]))
+    return items
+
+
+def _nd_widths(ws, ncols, cmp_):
+    ws.column_dimensions["A"].width = 7
+    ws.column_dimensions["B"].width = 30
+    ws.column_dimensions["C"].width = 30
+    ws.column_dimensions["D"].width = 26
+    for col in range(5, ncols + 1):
+        ws.column_dimensions[L(col)].width = 14
+    ws.freeze_panes = "C4" if cmp_ else "C3"
+
+
+def nd_single_sheet(ws, title, items, metrics):
+    heads = ND_NAMES + [m[0] for m in metrics]
+    table = [[i + 1, n, sub, div] + [m[1](c) for m in metrics] for i, (n, sub, div, c, _) in enumerate(items)]
+    tot = [sum(it[3][k] for it in items) for k in range(5)]
+    table.append(["", "Total", "", ""] + [m[1](tot) for m in metrics])
+    fmts = [None] * 4 + [m[2] for m in metrics]
+    write_block(ws, 1, title, heads, table, fmts, 1)
+    _nd_widths(ws, len(heads), False)
+    return heads, table, fmts
+
+
+def nd_cmp_sheet(ws, title, tops, items, metrics):
+    heads = [m[0] for m in metrics]
+    fm = [m[2] for m in metrics]
+    t1 = [sum(it[3][k] for it in items) for k in range(5)]
+    t2 = [sum(it[4][k] for it in items) for k in range(5)]
+    table = []
+    for i, (n, sub, div, c1, c2) in enumerate(items + [("Total", "", "", t1, t2)]):
+        v1, v2 = [m[1](c1) for m in metrics], [m[1](c2) for m in metrics]
+        table.append(["" if n == "Total" else i + 1, n, sub, div] + v1 + v2 + [round(y - x, 4) for x, y in zip(v1, v2)])
+    fmts = fm + fm + [CHG[f] for f in fm]
+    write_trio(ws, 1, title, ND_NAMES, heads, table, tops, fmts, [m[3] for m in metrics])
+    _nd_widths(ws, 4 + 3 * len(heads), True)
+    return heads, table, [None] * 4 + fmts
+
+
+def nd_workbook(A, D, detailed, sort=ND_SORTS[0]):
+    """A = {1: .., 2: .., 3: ..} (nd_read_period results); D = {k: (from, to)}.
+    Sheet groups like the HQ reports: every period, Period 2 vs 3, Period 2 + 3, Period 1 vs (2 + 3 | 2 | 3).
+    One period only -> plain sheet names exactly as in the sample workbooks."""
+    metrics = ND_DETAILED if detailed else ND_BRIEF
+    wb = Workbook()
+    wb.remove(wb.active)
+    previews, notes = {}, []
+    txt = lambda t: range_text(t[0], t[1])
+    have = [k for k in (1, 2, 3) if A.get(k)]
+
+    def add_single(pd_, rng, prefix):
+        for prod in ND_PRODUCTS:
+            if prod in pd_:
+                ws = wb.create_sheet(f"{prefix}{prod}")
+                title = f"{ND_CORE[prod]} -{rng}"
+                heads, table, fm = nd_single_sheet(ws, title, nd_items(pd_[prod], None, sort), metrics)
+                previews[ws.title] = (title, pd.DataFrame(table, columns=heads), fm)
+
+    def add_cmp(early, late, labels, rngs, prefix):
+        for prod in ND_PRODUCTS:
+            if prod in early and prod in late:
+                ws = wb.create_sheet(f"{prefix}{prod}")
+                title = f"{ND_CORE[prod]} -{labels[0]} {rngs[0]} vs {labels[1]} {rngs[1]}"
+                tops = (f"{labels[0]} : {rngs[0]}", f"{labels[1]} : {rngs[1]}", f"{labels[0]} Vs {labels[1]}")
+                heads, table, fm = nd_cmp_sheet(ws, title, tops, nd_items(early[prod], late[prod], sort), metrics)
+                cols = (ND_NAMES + [f"{labels[0]} - {h}" for h in [m[0] for m in metrics]]
+                        + [f"{labels[1]} - {h}" for h in [m[0] for m in metrics]]
+                        + [f"{h} Comparison" for h in [m[0] for m in metrics]])
+                previews[ws.title] = (title, pd.DataFrame(table, columns=cols), fm)
+            elif prod in early or prod in late:
+                notes.append(f"{prod}: files are needed for both periods - not in the comparison {labels[0]} vs {labels[1]}.")
+
+    for k in have:
+        add_single(A[k], txt(D[k]), f"P{k} " if len(have) > 1 else "")
+    added = None
+    if A.get(2) and A.get(3):
+        add_cmp(A[2], A[3], ("Period 2", "Period 3"), (txt(D[2]), txt(D[3])), "P2vP3 ")
+        added = {p: hq_add([A[2][p], A[3][p]]) for p in ND_PRODUCTS if p in A[2] and p in A[3]}
+        add_single(added, period_text_1(D[2], D[3]), "P2+P3 ")
+    if A.get(1):
+        late = None
+        if added is not None:
+            late, lab, pre, rng = added, "Period 2+3", "P1v(P2+P3) ", period_text_1(D[2], D[3])
+        elif A.get(2) or A.get(3):
+            k = 2 if A.get(2) else 3
+            late, lab, pre, rng = A[k], f"Period {k}", f"P1vP{k} ", txt(D[k])
+        if late:
+            add_cmp(A[1], late, ("Period 1", lab), (txt(D[1]), rng), pre)
+    if not previews:
+        raise ValueError("Nothing to make.")
+    return to_bytes(wb), previews, notes
+
+
+def nd_pairs(A, D):
+    """Comparisons available for the slides -> {label: (earlier products, later products, earlier dates, later dates)}."""
+    txt = lambda t: range_text(t[0], t[1])
+    added = None
+    if A.get(2) and A.get(3):
+        added = {p: hq_add([A[2][p], A[3][p]]) for p in ND_PRODUCTS if p in A[2] and p in A[3]}
+    out = {}
+    if A.get(1) and added:
+        out["Period 1 vs Period 2+3 (added)"] = (A[1], added, txt(D[1]), period_text_1(D[2], D[3]))
+    for a, b in ((1, 2), (1, 3), (2, 3)):
+        if A.get(a) and A.get(b):
+            out[f"Period {a} vs Period {b}"] = (A[a], A[b], txt(D[a]), txt(D[b]))
+    return out
+
+
+def make_nd_ppt(early, later, ranges, wording, groups, bench, rows_per=18, max_rows=0, worst_first=False,
+                max_slides=200):
+    """Comparison slides (as in the review deck): for each group a Delivery slide and a Return & Redirection slide.
+    bench = {group: (delivery benchmark, return+redirection benchmark)} as text or None.
+    -> (pptx bytes, notes, number of slides)."""
+    from pptx import Presentation
+    from pptx.util import Inches
+    notes, plan = [], []
+    for prod in ND_SLIDE_ORDER:
+        if prod not in groups:
+            continue
+        if prod not in early or prod not in later:
+            if prod in early or prod in later:
+                notes.append(f"{ND_SLIDE[prod]}: files are needed for both periods - no slides.")
+            continue
+        for kind, what, sort, desc, bm in (("delivery", "Actual Delivery", 4, not worst_first, bench.get(prod, (None, None))[0]),
+                                           ("redrt", "Return & Redirection", 11, worst_first, bench.get(prod, (None, None))[1])):
+            nh, table = trio_table("Office", early[prod], later[prod], False, sort, desc, 1)   # % on Invoiced
+            data, total = table[:-1], table[-1]
+            if not data:
+                continue
+            cut = bool(max_rows) and len(data) > max_rows
+            data = data[:max_rows] if cut else data
+            plan.append((f"{ND_SLIDE[prod]}\u2013 {what} -{wording}", bm, nh,
+                         [data[i:i + rows_per] for i in range(0, len(data), rows_per)], total, kind, cut))
+    n_slides = sum(len(p[3]) for p in plan)
+    if not n_slides:
+        raise ValueError(" ".join(notes) or "No slides could be made.")
+    if n_slides > max_slides:
+        raise ValueError(f"That would be {n_slides} slides (limit {max_slides}). Set 'Max rows per table' or a larger "
+                         "'Rows per slide'.")
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+    for title, bm, nh, pages, total, kind, cut in plan:
+        for i, rows in enumerate(pages):
+            t = title + (f" ({i + 1}/{len(pages)})" if len(pages) > 1 else "")
+            _ppt_slide(prs, t, "", bm, ranges, "Office", nh, rows, total if i == len(pages) - 1 else None, kind, cut)
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue(), notes, n_slides
+
+
+def nd_text_periods(A, D):
+    """Periods the texts can be made for -> {label: (products, date text)}."""
+    one = lambda t: f"{t[0]:%d.%m.%Y} ({t[0]:%A})" if t[0] == t[1] else range_text(t[0], t[1])
+    out = {f"Period {k}": (A[k], one(D[k])) for k in (1, 2, 3) if A.get(k)}
+    if A.get(2) and A.get(3):
+        added = {p: hq_add([A[2][p], A[3][p]]) for p in ND_PRODUCTS if p in A[2] and p in A[3]}
+        out["Period 2+3 (added)"] = (added, period_text_1(D[2], D[3]))
+    return out
+
+
+def nd_text_sec(d, date_text):
+    """One group of offices -> the section structure make_text() works on (all % on Invoiced)."""
+    items, tot = [], [0.0] * 5
+    pc = lambda c: {"succ": pct2(sd(c[2], c[1])), "redir": pct2(sd(c[3], c[1])), "ret": pct2(sd(c[4], c[1])),
+                    "overall": pct2(sd(c[2] + c[3] + c[4], c[1]))}
+    for v in d.values():
+        c = v[2]
+        tot = [a + b for a, b in zip(tot, c)]
+        if c[1] > 0:
+            items.append((v[0], pc(c)))
+    return {"title": "", "items": items, "total": pc(tot), "date_text": date_text}
+
+
+def nd_texts(prod_dict, date_text, opts):
+    """-> [(tab name, text or None)] for NDCs, DCs and 24 Speed Post (NDCs + DCs)."""
+    out = []
+    for kind, prod, label in (("ndc", "NDCs", "NDCs"), ("dc", "DCs", "DCs"), ("24", "24 NDC DC", "24 Speed Post")):
+        try:
+            text = (make_text(kind, nd_text_sec(prod_dict[prod], date_text), datetime.date.today(), *opts[kind])
+                    if prod in prod_dict else None)
+        except ValueError:
+            text = None
+        out.append((label, text))
     return out
 
 
@@ -2488,6 +2771,155 @@ def page_region(st):
             df_show(holder, df.style.format(fmt))
 
 
+def nd_uploaders(sb, prefix, label, expanded=False):
+    ex = sb.expander(label, expanded=expanded)
+    return {slot: ex.file_uploader(lab, type=["csv", "xlsx"], key=f"{prefix}_{slot}") for slot, lab in ND_FILES}
+
+
+def page_nd(st):
+    sb = st.sidebar
+    today = datetime.date.today()
+    sb.divider()
+    dates = {}
+    for k, head, cap in ((1, "Period 1", "The base period. Period 2 (+ Period 3) is compared with it."),
+                         (2, "Period 2", ""),
+                         (3, "Period 3 (optional)", "If given, Period 2 + Period 3 are added together and compared "
+                                                    "with Period 1.")):
+        sb.header(head)
+        if cap:
+            sb.caption(cap)
+        d = today - datetime.timedelta(days=3 - k)
+        ca, cb = sb.columns(2)
+        dates[k] = (ca.date_input("From", d, key=f"nd_a{k}"), cb.date_input("To", d, key=f"nd_b{k}"))
+    sb.caption("A period with the same From and To date is shown as that single date.")
+    sb.divider()
+    sb.header("Report Options")
+    sort = sb.selectbox("Sort rows", ND_SORTS, key="nd_sort")
+    tx = sb.expander("Text options")
+    opts = {}
+    for kind, head in (("ndc", "NDCs"), ("dc", "DCs"), ("24", "24 Speed Post (NDCs/DCs)")):
+        t0, m0, r0, x0 = ND_TEXT_DEFAULTS[kind]
+        tx.subheader(head)
+        num = lambda label, v, key: tx.number_input(label, min_value=0.0, max_value=100.0, value=v, step=0.5,
+                                                    format="%.1f", key=key)
+        if kind == "24":
+            mark = num("Successful delivery mark % (also the Daily Target line)", m0, "nd_tx_24_m")
+            target = mark
+        else:
+            target = num("Daily target % (shown in the text)", t0, f"nd_tx_{kind}_t")
+            mark = num("Successful delivery mark % (list offices below)", m0, f"nd_tx_{kind}_m")
+        opts[kind] = (target, mark, num("Redirection above %", r0, f"nd_tx_{kind}_r"),
+                      num("Return above %", x0, f"nd_tx_{kind}_x"))
+    sb.divider()
+    sb.header("Upload Raw Files")
+    sb.caption("Per period: the NDC and DC files of All Products and of the 24 Speed Post product.")
+    files = {1: nd_uploaders(sb, "nd1", "Period 1 files", True),
+             2: nd_uploaders(sb, "nd2", "Period 2 files"),
+             3: nd_uploaders(sb, "nd3", "Period 3 files (optional)")}
+
+    st.title("NDC / DC D+0 Reports")
+    st.info("Upload the raw files of **Period 1** to get the Brief and the Detailed Excel (sheets NDCs, DCs, 24 NDCs, "
+            "24 DCs, 24 NDC DC), the three texts and, with two periods, the comparison slides. Add **Period 2** "
+            "and it is compared with Period 1. Add **Period 3** as well and Period 2 + Period 3 are added together "
+            "and compared with Period 1. A period with one date only is for that date.")
+    try:
+        A = {k: nd_read_period(st, files[k], f"Period {k}") for k in (1, 2, 3)}
+    except Exception as e:
+        st.error(f"Could not read the files: {e}")
+        return
+    if not any(A.values()):
+        return
+    try:
+        brief, pv_b, notes = nd_workbook(A, dates, False, sort)
+        detailed, pv_d, _ = nd_workbook(A, dates, True, sort)
+    except Exception as e:
+        st.error(f"Could not make the reports: {e}")
+        return
+    for n in notes:
+        st.warning(n)
+    c1, c2 = st.columns(2)
+    c1.download_button("Download Brief Excel", brief, "NDC_DC_D0_Reports_Brief.xlsx", XLSX, type="primary")
+    c2.download_button("Download Detailed Excel", detailed, "NDC_DC_D0_Reports_Detailed.xlsx", XLSX, type="primary")
+    st.caption(f"{len(pv_b)} sheets in each Excel.")
+
+    pairs = nd_pairs(A, dates)
+    if pairs and st.checkbox("Create PowerPoint slides (comparison)", key="nd_ppt"):
+        c1, c2 = st.columns(2)
+        pick_cmp = c1.selectbox("Slides compare", list(pairs), key="nd_ppt_cmp")
+        words = c2.text_input("Title wording", "Week on Week Comparison", key="nd_ppt_words")
+        groups = st.multiselect("Slides for", ND_SLIDE_ORDER, default=["DCs", "NDCs", "24 DCs", "24 NDCs"],
+                                format_func=lambda g: ND_SLIDE[g], key="nd_ppt_groups")
+        st.caption("Benchmarks shown at the top right of the slides (leave blank for no benchmark box):")
+        bench_in = {}
+        for g in ND_SLIDE_ORDER:
+            cc = st.columns([2, 1, 1])
+            cc[0].markdown(f"**{ND_SLIDE[g]}**")
+            bd = cc[1].text_input("Delivery %", ND_BENCH[g][0], key=f"nd_bd_{g}", label_visibility="collapsed",
+                                  placeholder="Delivery %")
+            br = cc[2].text_input("Return + Redirection %", ND_BENCH[g][1], key=f"nd_br_{g}",
+                                  label_visibility="collapsed", placeholder="Return + Redirection %")
+            bench_in[g] = (bd, br)
+        c3, c4, c5 = st.columns(3)
+        worst = c3.selectbox("Row order", ["Best first (as in the sample)", "Worst first"], key="nd_ppt_ord")
+        rows_per = int(c4.number_input("Rows per slide", min_value=5, max_value=30, value=18, key="nd_ppt_rows"))
+        max_rows = int(c5.number_input("Max rows per table (0 = all)", min_value=0, max_value=5000, value=0,
+                                       key="nd_ppt_max"))
+        fsig = tuple((k, name, getattr(f, "name", ""), getattr(f, "size", 0))
+                     for k in (1, 2, 3) for name, f in files[k].items() if f)
+        sig = repr((pick_cmp, words, groups, sorted(bench_in.items()), worst, rows_per, max_rows, fsig,
+                    sorted(dates.items())))
+        if st.button("Create PowerPoint slides", key="nd_ppt_btn"):
+            try:
+                early, later, ra, rb = pairs[pick_cmp]
+                bench = {g: (bench_val(a), bench_val(b)) for g, (a, b) in bench_in.items()}
+                with st.spinner("Creating the slides..."):
+                    ppt, pnotes, nslides = make_nd_ppt(early, later, (ra, rb), words, groups, bench, rows_per,
+                                                       max_rows, worst.startswith("Worst"))
+                st.session_state["nd_ppt_res"] = (sig, ppt, pnotes, nslides)
+            except ImportError:
+                st.error("PowerPoint needs the python-pptx package: add a line 'python-pptx' to requirements.txt on "
+                         "GitHub, then reboot the app.")
+            except Exception as e:
+                st.error(f"Could not make the slides: {e}")
+        res = st.session_state.get("nd_ppt_res")
+        if res and res[0] == sig:
+            for n in res[2]:
+                st.warning(n)
+            st.download_button(f"Download PowerPoint slides ({res[3]} slides)", res[1], "NDC_DC_Slides.pptx",
+                               "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+        elif res:
+            st.info("Settings or files changed - press 'Create PowerPoint slides' again.")
+
+    tper = nd_text_periods(A, dates)
+    if tper:
+        st.subheader("Texts")
+        labels = list(tper)
+        default = "Period 3" if "Period 3" in tper else "Period 2" if "Period 2" in tper else "Period 1"
+        pick_t = st.selectbox("Texts for", labels, index=labels.index(default), key="nd_tx_per")
+        texts = nd_texts(tper[pick_t][0], tper[pick_t][1], opts)
+        for name, t in texts:
+            if t is None:
+                st.warning(f"{name}: no text - the files for it are missing in this period.")
+        shown = [(n, t) for n, t in texts if t]
+        if shown:
+            st.download_button("Download all texts (.txt)", ("\n\n" + "-" * 30 + "\n\n").join(t for _, t in shown),
+                               "NDC_DC_24_texts.txt", "text/plain")
+            for tab, (_, t) in zip(st.tabs([n for n, _ in shown]), shown):
+                try:
+                    tab.code(t, language=None, wrap_lines=True)
+                except TypeError:
+                    tab.code(t, language=None)
+
+    st.subheader("Preview")
+    which = st.radio("Show", ["Brief", "Detailed"], horizontal=True, key="nd_prev")
+    pv = pv_b if which == "Brief" else pv_d
+    pick = st.selectbox("Sheet", list(pv), key="nd_prev_sheet")
+    title, df, fm = pv[pick]
+    st.caption(title)
+    fmt = {c: FMT_PY[f] for c, f in zip(df.columns, fm) if f}
+    df_show(st, df.style.format(fmt))
+
+
 def page_compare(st):
     st.title("Delivery Transit Analysis (D+0) - Period Comparison")
     st.info("Upload the two report Excel files you want to compare (reports made by this app, or the "
@@ -2518,7 +2950,7 @@ def main():
     if not login(st):
         return
     pages = {"Region wise D+0 Reports": page_region, "HQ D+0 Reports": page_hq,
-             "Generate NDC / DC Reports": page_ndc_dc,
+             "Generate NDC / DC Reports": page_nd,
              "DCs Redirection Comparison": page_day, "Compare Two Periods": page_compare,
              "Text for DC/NDC/24 Reports": page_text, "DSS App report": page_dss,
              "COD Collection Report": page_cod,
