@@ -53,23 +53,32 @@ def metrics(c):
 
 
 # ---------- Excel writing ----------
-def write_block(ws, col0, title, heads, table, fmts, r0=1):
-    """One table: title row at r0, headers at r0+1, data below. Last table row = Total (yellow)."""
+def write_block(ws, col0, title, heads, table, fmts, r0=1, colors=None):
+    """One table: title row at r0, headers at r0+1, data below. Last table row = Total (yellow).
+    colors = (title fill, header fill, total fill) to change the look (default: green title, yellow total)."""
+    tf, hf, tt = colors if colors else (GREEN, None, YELLOW)
+    if colors:
+        for col in range(col0, col0 + len(heads)):
+            ws.cell(r0, col).border = BOX
     ws.merge_cells(start_row=r0, start_column=col0, end_row=r0, end_column=col0 + len(heads) - 1)
     c = ws.cell(r0, col0, title)
-    c.fill, c.font = GREEN, Font(name="Calibri", bold=True)
+    if tf:
+        c.fill = tf
+    c.font = Font(name="Calibri", bold=True)
     c.alignment = Alignment(horizontal="center", vertical="center")
     for j, h in enumerate(heads):
         c = ws.cell(r0 + 1, col0 + j, h)
         c.font, c.border = Font(name="Calibri", bold=True), BOX
         c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        if hf:
+            c.fill = hf
     for k, row in enumerate(table):
         last = k == len(table) - 1
         for j, v in enumerate(row):
             c = ws.cell(r0 + 2 + k, col0 + j, v)
             c.border, c.font = BOX, Font(name="Calibri", bold=last)
             if last:
-                c.fill = YELLOW
+                c.fill = tt
             if fmts[j]:
                 c.number_format = fmts[j]
     ws.row_dimensions[r0 + 1].height = 80
@@ -662,30 +671,31 @@ SAGE = PatternFill("solid", fgColor="E9EEDC")
 P1_TINT, P2_TINT = PatternFill("solid", fgColor="FFFFCC"), PatternFill("solid", fgColor="F4F7EC")
 
 
-def write_trio(ws, r0, title, name_heads, groups, table, tops, fmts=None, dirn=None):
+def write_trio(ws, r0, title, name_heads, groups, table, tops, fmts=None, dirn=None, colors=None):
     """Row r0 = title, r0+1 = Period 1 / Period 2 / comparison labels (with dates), r0+2 = metric names.
     Columns: names | Period 1 metrics | Period 2 metrics | comparison of every metric."""
     fmts, dirn = fmts or TRIO_FMT, dirn or DIRN
+    tf, hf, tt = colors if colors else (GREEN, None, YELLOW)
     npar, nm = len(name_heads), len(groups)
     ncols = npar + 3 * nm
     for col in range(1, ncols + 1):
-        cell_put(ws, r0, col, title if col == 1 else None, GREEN, True)
+        cell_put(ws, r0, col, title if col == 1 else None, tf, True)
     ws.merge_cells(start_row=r0, start_column=1, end_row=r0, end_column=ncols)
     for j, h in enumerate(name_heads):
-        cell_put(ws, r0 + 1, j + 1, h, None, True)
-        cell_put(ws, r0 + 2, j + 1, None)
+        cell_put(ws, r0 + 1, j + 1, h, hf, True)
+        cell_put(ws, r0 + 2, j + 1, None, hf)
         ws.merge_cells(start_row=r0 + 1, start_column=j + 1, end_row=r0 + 2, end_column=j + 1)
     fills = (YELLOW, SAGE, None)
     for b in range(3):
         c0 = npar + 1 + b * nm
         for k, h in enumerate(groups):
             cell_put(ws, r0 + 1, c0 + k, tops[b] if k == 0 else None, fills[b], True)
-            cell_put(ws, r0 + 2, c0 + k, h if b < 2 else h.replace("\n", " ") + " Comparison", fills[b], True)
+            cell_put(ws, r0 + 2, c0 + k, h if b < 2 else h.replace("\n", " ") + " Comparison", hf or fills[b], True)
         ws.merge_cells(start_row=r0 + 1, start_column=c0, end_row=r0 + 1, end_column=c0 + nm - 1)
     for k, row in enumerate(table):
         last = k == len(table) - 1
         for j, v in enumerate(row):
-            fill = YELLOW if last else None
+            fill = tt if last else None
             fmt = color = None
             if j >= npar:
                 b, g = divmod(j - npar, nm)
@@ -1745,7 +1755,10 @@ ND_DETAILED = [("Received", lambda c: c[0], "#,##0", 0),
                ("D+0 (Delivered+Returned+Redirected) (Invoiced) %", lambda c: sd(c[2] + c[3] + c[4], c[1]), "0.00%", 1),
                ("Redirection +Return", lambda c: c[3] + c[4], "#,##0", 0),
                ("Redirection +Return %", lambda c: sd(c[3] + c[4], c[1]), "0.00%", -1)]
-ND_NAMES = ["S.No.", "Name of the Office", "Sub Division", "Division"]
+ND_NAMES = ["S.No.", "Division", "Sub Division", "Name of the Office"]
+_ND_NDC, _ND_DC, _ND_MIX = (PatternFill("solid", fgColor=c) for c in ("FCE4D6", "DCE6F1", "E2EFDA"))
+ND_COLORS = {"NDCs": (None, _ND_NDC, _ND_NDC), "24 NDCs": (None, _ND_NDC, _ND_NDC),
+             "DCs": (None, _ND_DC, _ND_DC), "24 DCs": (None, _ND_DC, _ND_DC), "24 NDC DC": (None, _ND_MIX, _ND_MIX)}
 
 
 def nd_read_period(st, f, tag):
@@ -1797,26 +1810,26 @@ def nd_items(d1, d2=None, sort=ND_SORTS[0]):
 
 def _nd_widths(ws, ncols, cmp_):
     ws.column_dimensions["A"].width = 7
-    ws.column_dimensions["B"].width = 30
-    ws.column_dimensions["C"].width = 30
-    ws.column_dimensions["D"].width = 26
+    ws.column_dimensions["B"].width = 27
+    ws.column_dimensions["C"].width = 32
+    ws.column_dimensions["D"].width = 30
     for col in range(5, ncols + 1):
         ws.column_dimensions[L(col)].width = 14
-    ws.freeze_panes = "C4" if cmp_ else "C3"
+    ws.freeze_panes = "A4" if cmp_ else "A3"
 
 
-def nd_single_sheet(ws, title, items, metrics):
+def nd_single_sheet(ws, title, items, metrics, prod):
     heads = ND_NAMES + [m[0] for m in metrics]
-    table = [[i + 1, n, sub, div] + [m[1](c) for m in metrics] for i, (n, sub, div, c, _) in enumerate(items)]
+    table = [[i + 1, div, sub, n] + [m[1](c) for m in metrics] for i, (n, sub, div, c, _) in enumerate(items)]
     tot = [sum(it[3][k] for it in items) for k in range(5)]
-    table.append(["", "Total", "", ""] + [m[1](tot) for m in metrics])
+    table.append(["", "", "", "Total"] + [m[1](tot) for m in metrics])
     fmts = [None] * 4 + [m[2] for m in metrics]
-    write_block(ws, 1, title, heads, table, fmts, 1)
+    write_block(ws, 1, title, heads, table, fmts, 1, ND_COLORS[prod])
     _nd_widths(ws, len(heads), False)
     return heads, table, fmts
 
 
-def nd_cmp_sheet(ws, title, tops, items, metrics):
+def nd_cmp_sheet(ws, title, tops, items, metrics, prod):
     heads = [m[0] for m in metrics]
     fm = [m[2] for m in metrics]
     t1 = [sum(it[3][k] for it in items) for k in range(5)]
@@ -1824,9 +1837,9 @@ def nd_cmp_sheet(ws, title, tops, items, metrics):
     table = []
     for i, (n, sub, div, c1, c2) in enumerate(items + [("Total", "", "", t1, t2)]):
         v1, v2 = [m[1](c1) for m in metrics], [m[1](c2) for m in metrics]
-        table.append(["" if n == "Total" else i + 1, n, sub, div] + v1 + v2 + [round(y - x, 4) for x, y in zip(v1, v2)])
+        table.append(["" if n == "Total" else i + 1, div, sub, n] + v1 + v2 + [round(y - x, 4) for x, y in zip(v1, v2)])
     fmts = fm + fm + [CHG[f] for f in fm]
-    write_trio(ws, 1, title, ND_NAMES, heads, table, tops, fmts, [m[3] for m in metrics])
+    write_trio(ws, 1, title, ND_NAMES, heads, table, tops, fmts, [m[3] for m in metrics], ND_COLORS[prod])
     _nd_widths(ws, 4 + 3 * len(heads), True)
     return heads, table, [None] * 4 + fmts
 
@@ -1847,7 +1860,7 @@ def nd_workbook(A, D, detailed, sort=ND_SORTS[0]):
             if prod in pd_:
                 ws = wb.create_sheet(f"{prefix}{prod}")
                 title = f"{ND_CORE[prod]} -{rng}"
-                heads, table, fm = nd_single_sheet(ws, title, nd_items(pd_[prod], None, sort), metrics)
+                heads, table, fm = nd_single_sheet(ws, title, nd_items(pd_[prod], None, sort), metrics, prod)
                 previews[ws.title] = (title, pd.DataFrame(table, columns=heads), fm)
 
     def add_cmp(early, late, labels, rngs, prefix):
@@ -1856,7 +1869,7 @@ def nd_workbook(A, D, detailed, sort=ND_SORTS[0]):
                 ws = wb.create_sheet(f"{prefix}{prod}")
                 title = f"{ND_CORE[prod]} -{labels[0]} {rngs[0]} vs {labels[1]} {rngs[1]}"
                 tops = (f"{labels[0]} : {rngs[0]}", f"{labels[1]} : {rngs[1]}", f"{labels[0]} Vs {labels[1]}")
-                heads, table, fm = nd_cmp_sheet(ws, title, tops, nd_items(early[prod], late[prod], sort), metrics)
+                heads, table, fm = nd_cmp_sheet(ws, title, tops, nd_items(early[prod], late[prod], sort), metrics, prod)
                 cols = (ND_NAMES + [f"{labels[0]} - {h}" for h in [m[0] for m in metrics]]
                         + [f"{labels[1]} - {h}" for h in [m[0] for m in metrics]]
                         + [f"{h} Comparison" for h in [m[0] for m in metrics]])
