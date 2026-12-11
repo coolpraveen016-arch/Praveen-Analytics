@@ -2644,8 +2644,10 @@ def hq_performance_message(period_data, date_label, targets):
                 f"{idx}. Delivery Performance *{product} -{scope_name}*:",
                 f"* Successful Daily Target : {target['success']:g}%",
                 f"* Achieved Successful Delivery: {fmt(succ)}",
+                "",
                 f"* Redirection Target : {target['redirection']:g}%",
                 f"* Redirection Percentage: {fmt(redir)}",
+                "",
                 f"* Return Target : {target['return']:g}%",
                 f"* Return Percentage: {fmt(ret)}",
             ]
