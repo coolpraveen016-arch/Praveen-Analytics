@@ -1253,8 +1253,9 @@ def cod_rows(dicts, sort, desc):
     return rows, ("Grand Total", [""] * (len(rows[0][1]) if rows else 0), tot, diff)
 
 
+
 def write_cod_sheet(ws, level, labels, rows, total):
-    """Yellow header like the sample: date over each block of 4 columns, then the column names."""
+    """Standard COD report sheet for Division / Sub Division and comparisons."""
     npar, two = len(COD_PARENTS[level]), len(labels) == 2
     n0 = 1 + npar
     for j, h in enumerate([level] + COD_PARENTS[level]):
@@ -1275,11 +1276,12 @@ def write_cod_sheet(ws, level, labels, rows, total):
         is_total, row = k == len(rows), 3 + k
         fill = YELLOW if is_total else None
         cell_put(ws, row, 1, r[0], fill, is_total)
-        for j, p in enumerate(r[1]):
-            cell_put(ws, row, 2 + j, p, fill, is_total)
+        for j, parent in enumerate(r[1]):
+            cell_put(ws, row, 2 + j, parent, fill, is_total)
         flat = [v for blk in r[2] for v in blk] + ([r[3]] if two else [])
-        for j, v in enumerate(flat):
-            cell_put(ws, row, n0 + 1 + j, v, fill, is_total, "0.00" if (j % 4 == 3 or j == 8) else "0")
+        for j, value in enumerate(flat):
+            cell_put(ws, row, n0 + 1 + j, value, fill, is_total,
+                     "0.00" if (j % 4 == 3 or j == 8) else "0")
     ws.row_dimensions[1].height, ws.row_dimensions[2].height = 30, 48
     ws.column_dimensions["A"].width = 38
     for col in range(2, 2 + npar):
@@ -1289,9 +1291,45 @@ def write_cod_sheet(ws, level, labels, rows, total):
     ws.freeze_panes = ws.cell(3, 2)
 
 
+def write_cod_office_sheet(ws, division, labels, rows, total):
+    """Office-wise layout: one worksheet per division, with the division in the title."""
+    two = len(labels) == 2
+    title = f"COD Collection - Office wise {labels[-1]} - {division}"
+    ncols = 5 if not two else 10
+    cell_put(ws, 1, 1, title, YELLOW, True)
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
+    headers = ["Office Name"]
+    for lab in labels:
+        headers += [f"{lab} - Cash Count", f"{lab} - COD Digital Count",
+                    f"{lab} - Total COD Count", f"{lab} - Digital Transactions (%)"]
+    if two:
+        headers += ["Difference (percentage points)"]
+    for j, h in enumerate(headers, 1):
+        cell_put(ws, 2, j, h, GREY, True)
+    low_fill = PatternFill("solid", fgColor="FFF2CC")
+    for i, r in enumerate(rows + [total]):
+        is_total, excel_row = i == len(rows), i + 3
+        latest_pct = r[2][-1][3] if r[2] else 0
+        fill = YELLOW if is_total else (GREEN if latest_pct >= 70 else low_fill)
+        cell_put(ws, excel_row, 1, "Total" if is_total else r[0], fill, is_total)
+        vals = [v for block in r[2] for v in block]
+        if two:
+            vals.append(r[3] if r[3] is not None else 0)
+        for j, value in enumerate(vals, 2):
+            cell_put(ws, excel_row, j, value, fill, is_total,
+                     "0.00" if ((j - 2) % 4 == 3 or (two and j == ncols)) else "0")
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
+    ws.row_dimensions[1].height = 30
+    ws.row_dimensions[2].height = 48
+    ws.column_dimensions["A"].width = 38
+    for col in range(2, ncols + 1):
+        ws.column_dimensions[L(col)].width = 19
+    ws.freeze_panes = "B3"
+
+
 def make_cod_report(p1, p2, levels, sort, desc):
-    """p1 / p2 = (rows, rank, date label) or None. One period -> its report; both -> Period 1, Period 2 and
-    their comparison (3 sheets per level)."""
+    """One period -> its report; two periods -> period reports and comparison.
+    Office level is split into one worksheet per division."""
     wb = Workbook()
     wb.remove(wb.active)
     previews, notes = {}, []
@@ -1302,23 +1340,96 @@ def make_cod_report(p1, p2, levels, sort, desc):
             notes.append(f"{level}-wise report skipped - it needs "
                          f"{'a Sub Division Level or Office Level' if level == 'Sub Division' else 'an Office Level'} export.")
             continue
-        suffix = f" - {LEVEL_SHORT[level]}" if len(levels) > 1 else ""
         aggs = [(k, p[2], cod_aggregate(p[0], level)) for k, p in per]
-        sheets = [(f"Period {k}{suffix}", [lab], [d]) for k, lab, d in aggs]
+        sheets = [(f"Period {k}", [lab], [d]) for k, lab, d in aggs]
         if len(aggs) == 2:
-            sheets.append((f"Comparison{suffix}", [aggs[0][1], aggs[1][1]], [aggs[0][2], aggs[1][2]]))
-        for name, labels, ds in sheets:
-            rows, total = cod_rows(ds, sort, desc)
-            write_cod_sheet(wb.create_sheet(name), level, labels, rows, total)
-            cols = [level] + COD_PARENTS[level]
-            cols += [f"{lab} - {h}" if len(labels) == 2 else h for lab in labels for h in COD_HEADS]
-            cols += ["Difference"] if len(labels) == 2 else []
-            table = [[r[0]] + r[1] + [v for blk in r[2] for v in blk] + ([r[3]] if len(labels) == 2 else [])
-                     for r in rows + [total]]
-            previews[name] = (f"{level}-wise: {' vs '.join(labels)}", pd.DataFrame(table, columns=cols))
+            sheets.append(("Comparison", [aggs[0][1], aggs[1][1]], [aggs[0][2], aggs[1][2]]))
+
+        for prefix, labels, ds in sheets:
+            if level != "Office":
+                rows, total = cod_rows(ds, sort, desc)
+                sheet_name = f"{prefix} - {LEVEL_SHORT[level]}" if len(levels) > 1 else prefix
+                ws = wb.create_sheet(sheet_name[:31])
+                write_cod_sheet(ws, level, labels, rows, total)
+                cols = [level] + COD_PARENTS[level]
+                cols += [f"{lab} - {h}" if len(labels) == 2 else h for lab in labels for h in COD_HEADS]
+                cols += ["Difference"] if len(labels) == 2 else []
+                table = [[r[0]] + r[1] + [v for block in r[2] for v in block] +
+                         ([r[3]] if len(labels) == 2 else []) for r in rows + [total]]
+                previews[sheet_name] = (f"{level}-wise: {' vs '.join(labels)}",
+                                        pd.DataFrame(table, columns=cols))
+                continue
+
+            # Group office rows by Division. The division name appears in the sheet title,
+            # while each office appears as a row below it (matching the supplied workbook sample).
+            division_names = []
+            for d in ds:
+                for item in d.values():
+                    division = item[1][0] if item[1] else ""
+                    if division and division not in division_names:
+                        division_names.append(division)
+            for division in division_names:
+                div_dicts = []
+                for d in ds:
+                    div_dicts.append({
+                        key: value for key, value in d.items()
+                        if value[1] and value[1][0] == division
+                    })
+                office_rows, office_total = cod_rows(div_dicts, sort, desc)
+                safe_div = re.sub(r"[\[\]:*?/\\\\]", "-", division).strip() or "Division"
+                short_div = re.sub(r"\s+Division$", "", safe_div, flags=re.I).strip() or safe_div
+                tag = {"Period 1": "OW", "Period 2": "P2", "Comparison": "CMP"}.get(prefix, prefix[:5])
+                sheet_name = f"{tag}-{short_div}"[:31]
+                # Avoid duplicate names after Excel's 31-character truncation.
+                base_name, suffix = sheet_name, 2
+                while sheet_name in wb.sheetnames:
+                    tail = f"_{suffix}"
+                    sheet_name = base_name[:31-len(tail)] + tail
+                    suffix += 1
+                ws = wb.create_sheet(sheet_name)
+                write_cod_office_sheet(ws, division, labels, office_rows, office_total)
+                cols = ["Office Name"]
+                cols += [f"{lab} - {h}" for lab in labels for h in COD_HEADS]
+                if len(labels) == 2:
+                    cols += ["Difference (percentage points)"]
+                table = [[r[0]] + [v for block in r[2] for v in block] +
+                         ([r[3]] if len(labels) == 2 else []) for r in office_rows + [office_total]]
+                previews[sheet_name] = (f"Office-wise: {division} — {' vs '.join(labels)}",
+                                        pd.DataFrame(table, columns=cols))
     if not previews:
-        raise ValueError(" ".join(notes))
+        raise ValueError(" ".join(notes) or "No COD report could be generated.")
     return to_bytes(wb), previews, notes
+
+
+def make_cod_directorate_text(rows, report_date, target=95.0):
+    """WhatsApp-ready Division-wise digital transaction performance text."""
+    div_data = cod_aggregate(rows, "Division")
+    values = []
+    cash_total = digital_total = cod_total = 0.0
+    for division, item in div_data.items():
+        cash, digital, total = item[2]
+        pct = sd(digital, total) * 100
+        values.append((item[0], pct, digital, total))
+        cash_total += cash
+        digital_total += digital
+        cod_total += total
+    values.sort(key=lambda x: (-x[1], x[0].lower()))
+    overall = sd(digital_total, cod_total) * 100
+    below = [name for name, pct, _, _ in values if pct < float(target)]
+    lines = [
+        f"Please find the status of Digital Transactions Performance Division wise in r/o COD articles delivered on *{report_date}*.",
+        "",
+        f"Our target is *{float(target):g}%* Digital transactions set by the Directorate.",
+        "",
+        f"HQR Overall % : {overall:.2f}",
+        "",
+        "Division wise :",
+    ]
+    lines.extend(f"{name} : {pct:.2f}" for name, pct, _, _ in values)
+    lines += ["", "Other Divisions are requested to follow up." if not below else
+              "Divisions requiring follow-up (below Directorate target): " + ", ".join(below) + "."]
+    lines += ["", "It is requested to instruct all Delivery officials to accept digital transactions for COD articles delivered, without fail."]
+    return "\n".join(lines)
 
 
 # ---------- 1i) PowerPoint slides from the HQ comparison (add-on: does not change the Excel reports) ----------
@@ -2683,6 +2794,8 @@ def page_cod(st):
     lv = sb.multiselect("Report level", list(LEVELS), default=["Division-wise"], key="cod_lv")
     sort_by = sb.selectbox("Sort by (latest period)", COD_SORT, key="cod_sort")
     order = sb.radio("Order", ORDERS, index=1, key="cod_order")
+    target = sb.number_input("Target set by Directorate (%)", min_value=0.0, max_value=100.0,
+                             value=95.0, step=0.5, key="cod_directorate_target")
     files, dates = {}, {}
     for k, d_from, d_to in ((1, today - datetime.timedelta(days=14), today - datetime.timedelta(days=8)),
                             (2, today - datetime.timedelta(days=7), today - datetime.timedelta(days=1))):
@@ -2693,20 +2806,22 @@ def page_cod(st):
                     cb.date_input("Delivery date to", d_to, key=f"cod_b{k}"))
         files[k] = sb.file_uploader(f"Period {k} file (COD Collection export)", type=["csv", "xlsx"], key=f"cod_f{k}")
     st.title("COD Collection Report")
-    st.info("Upload the **COD Collection Performance** export of one period to get its report, or of both periods "
-            "to get Period 1, Period 2 and their comparison (3 sheets). % of Digital Transactions = Digital count / "
-            "Total COD count, and Difference = Period 2 minus Period 1 (percentage points).")
+    st.info("Upload the COD Collection Performance export of one period for its report, or both periods "
+            "for Period 1, Period 2 and comparison. Select Office-wise to get separate division-heading "
+            "sheets with the offices and their digital transaction performance.")
     if not lv:
         st.warning("Select at least one report level in the sidebar.")
         return
     if not (files[1] or files[2]):
         return
     try:
-        txt = lambda k: f"{dates[k][0]:%d.%m.%Y} to {dates[k][1]:%d.%m.%Y}"
+        txt = lambda k: range_text(dates[k][0], dates[k][1])
         ps = []
+        parsed = {}
         for k in (1, 2):
             if files[k]:
                 rows, rank = read_cod(files[k])
+                parsed[k] = rows
                 ps.append((rows, rank, txt(k)))
             else:
                 ps.append(None)
@@ -2715,8 +2830,8 @@ def page_cod(st):
     except Exception as e:
         st.error(f"Could not make the report: {e}")
         return
-    for n in notes:
-        st.warning(n)
+    for note in notes:
+        st.warning(note)
     st.download_button("Download COD Collection Report (Excel)", data, "COD_Collection_Report.xlsx", XLSX,
                        type="primary")
     if len(previews) > 3:
@@ -2727,20 +2842,16 @@ def page_cod(st):
     for holder, (title, df) in views:
         holder.subheader(title)
         fmt = {c: "{:.2f}" if ("%" in c or c.endswith("Difference")) else "{:,.0f}" for c in df.columns
-               if any(h in c for h in COD_HEADS) or c == "Difference"}
+               if any(h in c for h in COD_HEADS) or c == "Difference" or "Difference (" in c}
         df_show(holder, df.style.format(fmt, na_rep=""))
 
-
-def dd_uploaders(sb, prefix, label, expanded=False):
-    """One upload box per product type (DDD Letter: 24 / 48 Speed Post Document; DDD Parcel: 24 / 24 Special / 48)."""
-    ex = sb.expander(label, expanded=expanded)
-    out, cat = {}, None
-    for key, short, full, c in DD_PRODUCTS:
-        if c != cat:
-            ex.subheader(c)
-            cat = c
-        out[key] = ex.file_uploader(full, type=["csv", "xlsx"], key=f"{prefix}_{key}")
-    return out
+    # The WhatsApp text is based on the latest uploaded period (Period 2 if supplied).
+    latest = 2 if 2 in parsed else 1
+    text_date = txt(latest)
+    message = make_cod_directorate_text(parsed[latest], text_date, target)
+    st.subheader("Directorate Target – WhatsApp Message")
+    st.caption(f"Target: {target:g}% | Message uses {text_date} data.")
+    st.text_area("Copy this performance message", value=message, height=320, key="cod_whatsapp_message")
 
 
 def page_2448(st):
