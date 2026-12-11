@@ -1148,7 +1148,10 @@ def make_dss_report(rows1, rank1, rows2, rank2, levels, lab1, lab2, hide_zero, s
     wb.remove(wb.active)
     previews, notes = {}, []
     need = {"Division": 0, "Sub Division": 1, "Office": 2}
-    for level in levels:
+    # Every COD workbook must include a Division-wise summary, regardless of
+    # whether the user selected Division-wise, Sub Division-wise or Office-wise.
+    report_levels = list(dict.fromkeys(["Division"] + list(levels)))
+    for level in report_levels:
         if need[level] > min(rank1, rank2):
             notes.append(f"{level}-wise report skipped - it needs a "
                          f"{'Sub Division Level or Office Level' if level == 'Sub Division' else 'Office Level'} export.")
@@ -1256,25 +1259,31 @@ def cod_rows(dicts, sort, desc):
 
 def write_cod_sheet(ws, level, labels, rows, total):
     """Standard COD report sheet for Division / Sub Division and comparisons."""
+    cod_green = PatternFill("solid", fgColor="A6EC9A")
+    cod_yellow = PatternFill("solid", fgColor="FEFAD2")
+    cod_red = PatternFill("solid", fgColor="F19E9C")
+    header_fill = PatternFill("solid", fgColor="303342")
     npar, two = len(COD_PARENTS[level]), len(labels) == 2
     n0 = 1 + npar
     for j, h in enumerate([level] + COD_PARENTS[level]):
-        cell_put(ws, 1, j + 1, h, YELLOW, True)
-        cell_put(ws, 2, j + 1, None, YELLOW)
+        cell_put(ws, 1, j + 1, h, header_fill, True, color="FFFFFF")
+        cell_put(ws, 2, j + 1, None, header_fill)
         ws.merge_cells(start_row=1, start_column=j + 1, end_row=2, end_column=j + 1)
     for p, lab in enumerate(labels):
         c0 = n0 + 1 + 4 * p
         for k, h in enumerate(COD_HEADS):
-            cell_put(ws, 1, c0 + k, lab if k == 0 else None, YELLOW, True)
-            cell_put(ws, 2, c0 + k, h, YELLOW, True)
+            cell_put(ws, 1, c0 + k, lab if k == 0 else None, header_fill, True, color="FFFFFF")
+            cell_put(ws, 2, c0 + k, h, header_fill, True, color="FFFFFF")
         ws.merge_cells(start_row=1, start_column=c0, end_row=1, end_column=c0 + 3)
     if two:
-        cell_put(ws, 1, n0 + 9, "Difference", YELLOW, True)
-        cell_put(ws, 2, n0 + 9, None, YELLOW)
+        cell_put(ws, 1, n0 + 9, "Difference", header_fill, True, color="FFFFFF")
+        cell_put(ws, 2, n0 + 9, None, header_fill)
         ws.merge_cells(start_row=1, start_column=n0 + 9, end_row=2, end_column=n0 + 9)
     for k, r in enumerate(rows + [total]):
         is_total, row = k == len(rows), 3 + k
-        fill = YELLOW if is_total else None
+        latest_pct = r[2][-1][3] if r[2] else 0
+        fill = YELLOW if is_total else (cod_green if latest_pct >= 70
+                                        else cod_yellow if latest_pct >= 50 else cod_red)
         cell_put(ws, row, 1, r[0], fill, is_total)
         for j, parent in enumerate(r[1]):
             cell_put(ws, row, 2 + j, parent, fill, is_total)
@@ -1293,10 +1302,16 @@ def write_cod_sheet(ws, level, labels, rows, total):
 
 def write_cod_office_sheet(ws, division, labels, rows, total):
     """Office-wise layout: one worksheet per division, with the division in the title."""
+    # Palette matched to the supplied Excel sample.
+    cod_green = PatternFill("solid", fgColor="A6EC9A")
+    cod_yellow = PatternFill("solid", fgColor="FEFAD2")
+    cod_red = PatternFill("solid", fgColor="F19E9C")
+    header_fill = PatternFill("solid", fgColor="303342")
+    title_fill = PatternFill("solid", fgColor="F9D949")
     two = len(labels) == 2
     title = f"COD Collection - Office wise {labels[-1]} - {division}"
     ncols = 5 if not two else 10
-    cell_put(ws, 1, 1, title, YELLOW, True)
+    cell_put(ws, 1, 1, title, title_fill, True, color="C00000")
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
     headers = ["Office Name"]
     for lab in labels:
@@ -1305,12 +1320,12 @@ def write_cod_office_sheet(ws, division, labels, rows, total):
     if two:
         headers += ["Difference (percentage points)"]
     for j, h in enumerate(headers, 1):
-        cell_put(ws, 2, j, h, GREY, True)
-    low_fill = PatternFill("solid", fgColor="FFF2CC")
+        cell_put(ws, 2, j, h, header_fill, True, color="FFFFFF")
     for i, r in enumerate(rows + [total]):
         is_total, excel_row = i == len(rows), i + 3
         latest_pct = r[2][-1][3] if r[2] else 0
-        fill = YELLOW if is_total else (GREEN if latest_pct >= 70 else low_fill)
+        fill = YELLOW if is_total else (cod_green if latest_pct >= 70
+                                        else cod_yellow if latest_pct >= 50 else cod_red)
         cell_put(ws, excel_row, 1, "Total" if is_total else r[0], fill, is_total)
         vals = [v for block in r[2] for v in block]
         if two:
@@ -1335,7 +1350,9 @@ def make_cod_report(p1, p2, levels, sort, desc):
     previews, notes = {}, []
     per = [(k, p) for k, p in ((1, p1), (2, p2)) if p]
     need = {"Division": 0, "Sub Division": 1, "Office": 2}
-    for level in levels:
+    # Always include a Division-wise summary, irrespective of selected detail level.
+    report_levels = list(dict.fromkeys(["Division"] + list(levels)))
+    for level in report_levels:
         if need[level] > min(p[1] for _, p in per):
             notes.append(f"{level}-wise report skipped - it needs "
                          f"{'a Sub Division Level or Office Level' if level == 'Sub Division' else 'an Office Level'} export.")
@@ -1348,7 +1365,11 @@ def make_cod_report(p1, p2, levels, sort, desc):
         for prefix, labels, ds in sheets:
             if level != "Office":
                 rows, total = cod_rows(ds, sort, desc)
-                sheet_name = f"{prefix} - {LEVEL_SHORT[level]}" if len(levels) > 1 else prefix
+                if level == "Division":
+                    short_tag = {"Period 1": "P1", "Period 2": "P2", "Comparison": "CMP"}.get(prefix, "DIV")
+                    sheet_name = f"{short_tag}-Division"
+                else:
+                    sheet_name = f"{prefix} - {LEVEL_SHORT[level]}" if len(report_levels) > 1 else prefix
                 ws = wb.create_sheet(sheet_name[:31])
                 write_cod_sheet(ws, level, labels, rows, total)
                 cols = [level] + COD_PARENTS[level]
