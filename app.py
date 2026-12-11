@@ -1169,7 +1169,7 @@ def make_dss_report(rows1, rank1, rows2, rank2, levels, lab1, lab2, hide_zero, s
 
 # ---------- 1h) COD Collection report (cash vs digital COD transactions) ----------
 COD_HEADS = ["Sum of COD Cash Count", "Sum of COD Digital Count", "Sum of Total COD Count", "% of Digital Transactions"]
-COD_PARENTS = {"Division": [], "Sub Division": [], "Office": ["Division", "Sub Division"]}
+COD_PARENTS = {"Division": [], "Sub Division": ["Division"], "Office": ["Division", "Sub Division"]}
 COD_SORT = ["Difference", "% of Digital Transactions", "Name (A-Z)", "COD Cash Count", "COD Digital Count",
             "Total COD Count"]
 
@@ -1217,7 +1217,7 @@ def cod_aggregate(rows, level):
             key, name, par = r["div"], r["div"], []
         elif level == "Sub Division":
             sub = r["sub"] or f"{r['div']} (no sub division)"
-            key, name, par = (r["div"], sub), sub, []
+            key, name, par = (r["div"], sub), sub, [r["div"]]
         else:
             key, name, par = r["id"], r["name"], [r["div"], r["sub"]]
         if key in out:
