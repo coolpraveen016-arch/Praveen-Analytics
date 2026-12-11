@@ -2807,8 +2807,15 @@ def page_hq(st):
         message = hq_performance_message(message_period, message_date_label, targets)
         st.subheader("Directorate Performance Message")
         st.caption("The message uses invoiced-based percentages, matching the sample performance statements.")
-        st.text_area("Copy / edit the Delivery Transit Analysis message", value=message,
-                     height=650, key="hq_directorate_message")
+        if not message.strip():
+            st.warning("No performance message could be generated. Please check that the required All Offices files are uploaded.")
+        else:
+            # A content-specific widget key prevents an old, empty Streamlit widget value
+            # from overriding the freshly generated message after an app update/rerun.
+            message_key = f"hq_directorate_message_{abs(hash(message))}"
+            st.text_area("Copy / edit the Delivery Transit Analysis message", value=message,
+                         height=650, key=message_key)
+            st.caption("The message above is generated from the uploaded report data. Select the text to copy it.")
 
 
 def page_text(st):
