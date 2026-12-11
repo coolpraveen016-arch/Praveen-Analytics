@@ -2633,12 +2633,15 @@ def hq_performance_message(period_data, date_label, targets):
         if bo_data:
             scopes += [("B.Os", bo_data), ("Excluding B.O", hq_sub(all_data, bo_data))]
 
-        lines = [f"This is regarding the Delivery Transit Analysis report ({product}) from: *{date_label}*"]
+        lines = [
+            f"This is regarding the Delivery Transit Analysis report (*{product}*) from: *{date_label}*",
+            "",
+        ]
         for idx, (scope_name, scope_data) in enumerate(scopes, 1):
             succ, redir, ret = pct_metrics(total_counts(scope_data))
             lines += [
                 "",
-                f"{idx}. Delivery Performance {product} -{scope_name}:",
+                f"{idx}. Delivery Performance *{product} -{scope_name}*:",
                 f"* Successful Daily Target : {target['success']:g}%",
                 f"* Achieved Successful Delivery: {fmt(succ)}",
                 f"* Redirection Target : {target['redirection']:g}%",
@@ -2653,14 +2656,14 @@ def hq_performance_message(period_data, date_label, targets):
                     poor.append((name, ds))
             poor.sort(key=lambda x: (x[1], x[0].lower()))
             if poor:
-                lines.append("Poor Performing Division")
+                lines += ["", "*Poor Performing Division*"]
                 lines.extend(f"* {name}: {fmt(value)}" for name, value in poor)
         lines += [
             "",
-            f"All the Divisions are requested to ensure {target['success']:g}% of Successful delivery performance on a daily basis and take action to curtail the Redirection and Return."
+            f"All the Divisions are requested to ensure *{target['success']:g}%* of Successful delivery performance on a daily basis and take action to curtail the Redirection and Return."
         ]
-        sections.append("\n".join(lines))
-    return "\n\n\n".join(sections)
+        sections.append((product, "\n".join(lines)))
+    return dict(sections)
 
 
 def hq_target_controls(sb):
@@ -2818,23 +2821,27 @@ def page_hq(st):
         message_period, message_dates = P[1], dates[1]
     if message_period:
         message_date_label = range_text(message_dates[0], message_dates[1])
-        message = hq_performance_message(message_period, message_date_label, targets)
+        messages = hq_performance_message(message_period, message_date_label, targets)
         st.subheader("Directorate Performance Message")
-        st.caption("The message uses invoiced-based percentages, matching the sample performance statements.")
-        if not message.strip():
-            st.warning("No performance message could be generated. Please check that the required All Offices files are uploaded.")
-        else:
-            # Match the compact copy-ready presentation used by the NDC / DC report texts.
-            # st.code provides a clean monospaced block with a built-in copy control.
-            st.code(message, language=None, wrap_lines=True)
-            st.download_button(
-                "Download Directorate message (.txt)",
-                data=message,
-                file_name="HQ_Delivery_Transit_Directorate_Message.txt",
-                mime="text/plain",
-                key="hq_directorate_message_download",
-            )
-            st.caption("Use the copy icon on the message block, as in the NDC / DC reports.")
+        st.caption("Each product has its own message tab. Use the copy icon on the text block to copy that message.")
+        tab_names = ["All Products", "Speed Post Document", "Parcel"]
+        tab_products = st.tabs(tab_names)
+        for tab, product_name in zip(tab_products, tab_names):
+            with tab:
+                product_message = messages.get(product_name, "")
+                if not product_message.strip():
+                    st.info(f"No {product_name} message is available. Check that the required All Offices file(s) are uploaded.")
+                else:
+                    # st.code mirrors the NDC / DC report presentation and provides a direct copy control.
+                    st.code(product_message, language=None, wrap_lines=True)
+                    safe_name = product_name.lower().replace(" ", "_")
+                    st.download_button(
+                        f"Download {product_name} message (.txt)",
+                        data=product_message,
+                        file_name=f"HQ_Delivery_Transit_{safe_name}_Message.txt",
+                        mime="text/plain",
+                        key=f"hq_directorate_message_download_{safe_name}",
+                    )
 
 
 def page_text(st):
