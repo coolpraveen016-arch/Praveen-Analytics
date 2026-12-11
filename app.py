@@ -2824,12 +2824,17 @@ def page_hq(st):
         if not message.strip():
             st.warning("No performance message could be generated. Please check that the required All Offices files are uploaded.")
         else:
-            # A content-specific widget key prevents an old, empty Streamlit widget value
-            # from overriding the freshly generated message after an app update/rerun.
-            message_key = f"hq_directorate_message_{abs(hash(message))}"
-            st.text_area("Copy / edit the Delivery Transit Analysis message", value=message,
-                         height=650, key=message_key)
-            st.caption("The message above is generated from the uploaded report data. Select the text to copy it.")
+            # Match the compact copy-ready presentation used by the NDC / DC report texts.
+            # st.code provides a clean monospaced block with a built-in copy control.
+            st.code(message, language=None, wrap_lines=True)
+            st.download_button(
+                "Download Directorate message (.txt)",
+                data=message,
+                file_name="HQ_Delivery_Transit_Directorate_Message.txt",
+                mime="text/plain",
+                key="hq_directorate_message_download",
+            )
+            st.caption("Use the copy icon on the message block, as in the NDC / DC reports.")
 
 
 def page_text(st):
