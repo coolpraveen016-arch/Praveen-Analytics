@@ -1131,7 +1131,14 @@ def make_dss_single_report(rows, rank, levels, label, hide_zero, sort, desc):
         items.sort(key=keys.get(sort, keys["Name (A-Z)"]), reverse=desc)
         total_counts = [sum(item[2][i] for item in items) for i in (0, 1)]
         total = ("Total", [""] * len(LEVEL_PARENTS[level]), total_counts)
-        write_dss_single_sheet(wb.create_sheet(f"DSS App - {level}"), level, label, items, total)
+        ws = wb.create_sheet(f"DSS App - {level}")
+        write_dss_single_sheet(ws, level, label, items, total)
+        ws.insert_rows(1)
+        title_cell = cell_put(ws, 1, 1, f"Delivery Mobile App Usage Report dated {label}",
+                              PatternFill("solid", fgColor="DDA0DD"), True)
+        title_cell.font = Font(name="Calibri", bold=True, size=14, color="7030A0")
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ws.max_column)
+        ws.row_dimensions[1].height = 30
         cols = ([f"Name of the {level}"] + LEVEL_PARENTS[level]
                 + [f"{label} - Total PDM article count",
                    f"{label} - Total DSS article count", f"{label} - Mobile Usage"])
@@ -1157,7 +1164,17 @@ def make_dss_report(rows1, rank1, rows2, rank2, levels, lab1, lab2, hide_zero, s
                          f"{'Sub Division Level or Office Level' if level == 'Sub Division' else 'Office Level'} export.")
             continue
         r, total = dss_table(dss_aggregate(rows1, level), dss_aggregate(rows2, level), hide_zero, sort, desc)
-        write_dss_sheet(wb.create_sheet(f"DSS App - {level}"), level, lab1, lab2, r, total)
+        ws = wb.create_sheet(f"DSS App - {level}")
+        write_dss_sheet(ws, level, lab1, lab2, r, total)
+        ws.insert_rows(1)
+        title_cell = cell_put(
+            ws, 1, 1,
+            f"Delivery Mobile App Usage Report comparison: {lab1} vs {lab2}",
+            PatternFill("solid", fgColor="DDA0DD"), True
+        )
+        title_cell.font = Font(name="Calibri", bold=True, size=14, color="7030A0")
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ws.max_column)
+        ws.row_dimensions[1].height = 30
         cols = ([f"Name of the {level}"] + LEVEL_PARENTS[level]
                 + [f"{lab} - {h}" for lab in (lab1, lab2) for h in ("Total PDM article count", "Total DSS article count", "Mobile Usage")]
                 + ["% Difference"])
@@ -2728,6 +2745,36 @@ def page_text(st):
             tab.code(text, language=None)
 
 
+
+def make_dss_performance_message(rows, report_date, target=100.0):
+    """Create the requested Directorate-facing DSS usage message."""
+    divisions = dss_aggregate(rows, "Division")
+    division_values = []
+    pdm_total = dss_total = 0.0
+    for item in divisions.values():
+        pdm, dss = item[2]
+        usage = sd(dss, pdm) * 100
+        division_values.append((item[0], usage))
+        pdm_total += pdm
+        dss_total += dss
+    overall = sd(dss_total, pdm_total) * 100
+    division_values.sort(key=lambda x: x[0].lower())
+    lines = [
+        f"Delivery Mobile App Usage Report dated *{report_date}*",
+        "",
+        f"The target is - *{float(target):g}%*",
+        f"Yesterday's performance - *{overall:.2f}%*",
+        "",
+        "Division wise %:",
+    ]
+    lines.extend(f"{name} : {usage:.2f}%" for name, usage in division_values)
+    lines += [
+        "",
+        f"All the divisions are requested to make efforts to improve the Delivery Mobile App Usage to reach the target of {float(target):g}%",
+    ]
+    return "\n".join(lines), overall
+
+
 def page_dss(st):
     sb = st.sidebar
     today = datetime.date.today()
@@ -2737,6 +2784,9 @@ def page_dss(st):
     sort_by = sb.selectbox("Sort by", DSS_SORT, key="dss_sort")
     order = sb.radio("Order", ORDERS, key="dss_order")
     hide_zero = sb.checkbox("Hide offices with no articles", value=True, key="dss_hide")
+    target = sb.number_input("Target for Delivery Mobile App Usage (%)",
+                             min_value=0.0, max_value=100.0, value=100.0,
+                             step=0.5, key="dss_target")
 
     sb.divider()
     sb.header("Report date")
@@ -2769,6 +2819,8 @@ def page_dss(st):
         # Two-period comparison takes priority only when both comparison files are supplied.
         if file1 and file2:
             (r1, k1), (r2, k2) = read_dss(file1), read_dss(file2)
+            message_rows = r2
+            message_date = date2.strftime("%d.%m.%Y")
             lab1, lab2 = date1.strftime("%d.%m.%Y"), date2.strftime("%d.%m.%Y")
             data, previews, notes = make_dss_report(
                 r1, k1, r2, k2, [LEVELS[k] for k in LEVELS if k in lv],
@@ -2782,6 +2834,8 @@ def page_dss(st):
             return
         elif single_file:
             rows, rank = read_dss(single_file)
+            message_rows = rows
+            message_date = report_date.strftime("%d.%m.%Y")
             label = report_date.strftime("%d.%m.%Y")
             data, previews, notes = make_dss_single_report(
                 rows, rank, [LEVELS[k] for k in LEVELS if k in lv],
@@ -2812,6 +2866,12 @@ def page_dss(st):
                 subset=diff
             )
         df_show(tab, sty)
+
+    message, overall_usage = make_dss_performance_message(message_rows, message_date, target)
+    st.subheader("Delivery Mobile App Usage – Directorate Message")
+    st.caption(f"Overall Mobile App Usage: {overall_usage:.2f}% | Target: {target:g}%")
+    st.text_area("Copy this performance message", value=message, height=300,
+                 key="dss_performance_message")
 
 
 def page_cod(st):
