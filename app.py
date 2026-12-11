@@ -2583,10 +2583,13 @@ def hq_performance_message(period_data, date_label, targets):
     """Build WhatsApp-ready Delivery Transit Analysis text from one reporting period.
     Percentage denominator follows the sample message: Invoiced.
     """
+    # Keys here must match the report names returned by hq_read_period().
+    # Each period stores one consolidated record per product group:
+    # (report name, all-office rows, BO rows, level rank).
     product_specs = [
-        ("All Products", ["ap_all"], ["ap_bo"], targets["all"]),
-        ("Speed Post Document", ["sl_all"], ["sl_bo"], targets["document"]),
-        ("Parcel", ["sp_all", "rp_all"], ["sp_bo", "rp_bo"], targets["parcel"]),
+        ("All Products", ["All Products"], ["All Products"], targets["all"]),
+        ("Speed Post Document", ["Speed Letter"], ["Speed Letter"], targets["document"]),
+        ("Parcel", ["Parcels"], ["Parcels"], targets["parcel"]),
     ]
 
     def aggregate_keys(keys, rows_kind):
