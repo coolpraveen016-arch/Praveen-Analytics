@@ -229,15 +229,27 @@ def pick_group(offices, rx):
     return {" ".join(n.lower().split()): (n, dv, c) for n, dv, c in offices if rx.search(n)}
 
 
-def day_compare(g1, g2):
-    """-> (rows sorted by % Inc/Dec, total). row = (office, division, counts_day1, counts_day2)."""
+# every column of the Redirection comparison can be used to sort (row = office, division, counts day 1, counts day 2)
+DAY_KEYS = {"Later date - Redirection %": lambda r: sd(r[3][3], r[3][0]),
+            "% Inc/Dec": lambda r: sd(r[3][3], r[3][0]) - sd(r[2][3], r[2][0]),
+            "Earlier date - Redirection %": lambda r: sd(r[2][3], r[2][0]),
+            "Division Name": lambda r: r[1].lower(), "Office Name": lambda r: r[0].lower()}
+for _lab, _i in (("Received", 0), ("Same Day Invoiced", 1), ("Delivered", 2), ("Redirected", 3), ("Returned", 4)):
+    DAY_KEYS[f"Earlier date - {_lab}"] = (lambda i: lambda r: r[2][i])(_i)
+    DAY_KEYS[f"Later date - {_lab}"] = (lambda i: lambda r: r[3][i])(_i)
+DAY_SORT = list(DAY_KEYS) + ["File order"]
+
+
+def day_compare(g1, g2, sort="% Inc/Dec", desc=False):
+    """-> (rows sorted by the chosen column, total). row = (office, division, counts_day1, counts_day2)."""
     zero = (None, "", [0.0] * 5)
     rows = []
     for k in list(g2) + [k for k in g1 if k not in g2]:
         a, b = g1.get(k, zero), g2.get(k, zero)
         div = re.sub(r"\s*division\s*$", "", b[1] or a[1], flags=re.I)
         rows.append((b[0] or a[0], div, a[2], b[2]))
-    rows.sort(key=lambda r: sd(r[3][3], r[3][0]) - sd(r[2][3], r[2][0]))
+    if sort in DAY_KEYS:
+        rows.sort(key=DAY_KEYS[sort], reverse=desc)
     total = tuple([sum(r[i][k] for r in rows) for k in range(5)] for i in (2, 3))
     return rows, total
 
@@ -315,8 +327,12 @@ OFFICES_26 = ["UPPAL H.O", "Sangareddy H.O", "C.B.I.T S.O", "Chitrapuri Colony S
 LIST_GROUP = "26 Offices (list below)"
 FORMATS = ["Redirection - % on Received (Summary + Detailed sheets)",
            "Missent - % on Invoiced (one sheet, as in the 26 offices sample)"]
-MISSENT_SORT = ["List order (as in the sample)", "Increase/Decrease (biggest improvement first)",
-                "Office name (A-Z)"]
+# every column of the Missent comparison can be used to sort (row = office, [inv1, red1, %1, inv2, red2, %2, change])
+MISSENT_KEYS = {"Later date - %Missent": lambda r: r[1][5], "Increase/Decrease": lambda r: r[1][6],
+                "Earlier date - %Missent": lambda r: r[1][2], "Office name (A-Z)": lambda r: r[0].lower(),
+                "Earlier date - Same Day Invoiced": lambda r: r[1][0], "Later date - Same Day Invoiced": lambda r: r[1][3],
+                "Earlier date - D0 Redirected": lambda r: r[1][1], "Later date - D0 Redirected": lambda r: r[1][4]}
+MISSENT_SORT = list(MISSENT_KEYS) + ["List order (as in the sample)"]
 PINK, KHAKI = PatternFill("solid", fgColor="F8D7DA"), PatternFill("solid", fgColor="EAF1DD")
 
 
@@ -343,7 +359,7 @@ def pick_list(offices, names):
     return out, missing
 
 
-def missent_rows(g1, g2, sort):
+def missent_rows(g1, g2, sort, desc=False):
     """-> (rows, total); row = (office, [invoiced1, redirected1, %missent1, invoiced2, redirected2, %missent2, change])."""
     zero = (None, "", [0.0] * 5)
     rows = []
@@ -352,10 +368,8 @@ def missent_rows(g1, g2, sort):
         i1, r1, i2, r2 = a[2][1], a[2][3], b[2][1], b[2][3]
         p1, p2 = sd(r1, i1), sd(r2, i2)
         rows.append((b[0] or a[0], [i1, r1, p1, i2, r2, p2, p2 - p1]))
-    if sort == MISSENT_SORT[1]:
-        rows.sort(key=lambda r: r[1][6])
-    elif sort == MISSENT_SORT[2]:
-        rows.sort(key=lambda r: r[0].lower())
+    if sort in MISSENT_KEYS:
+        rows.sort(key=MISSENT_KEYS[sort], reverse=desc)
     i1, r1 = sum(r[1][0] for r in rows), sum(r[1][1] for r in rows)
     i2, r2 = sum(r[1][3] for r in rows), sum(r[1][4] for r in rows)
     p1, p2 = sd(r1, i1), sd(r2, i2)
@@ -1051,6 +1065,82 @@ def write_dss_sheet(ws, level, label1, label2, rows, total):
     for col in range(b1, last + 1):
         ws.column_dimensions[L(col)].width = 17
     ws.freeze_panes = ws.cell(3, 2)
+
+
+
+def write_dss_single_sheet(ws, level, label, rows, total):
+    """One-day DSS report: PDM count, DSS count and mobile usage only."""
+    npar = len(LEVEL_PARENTS[level])
+    n0 = 1 + npar
+    first = n0 + 1
+    last = n0 + 3
+    for j, h in enumerate([f"Name of the {level}"] + LEVEL_PARENTS[level]):
+        cell_put(ws, 1, j + 1, h, LAVENDER, True)
+        cell_put(ws, 2, j + 1, None, LAVENDER)
+        ws.merge_cells(start_row=1, start_column=j + 1, end_row=2, end_column=j + 1)
+    for k, h in enumerate(("Total PDM article count", "Total DSS article count", "Mobile Usage")):
+        cell_put(ws, 1, first + k, label if k == 0 else None, LAVENDER, True)
+        cell_put(ws, 2, first + k, h, PEACH, True)
+    for k, r in enumerate(rows + [total]):
+        is_total, row = k == len(rows), 3 + k
+        fill = YELLOW if is_total else None
+        c = cell_put(ws, row, 1, r[0], fill, is_total)
+        c.alignment = Alignment(horizontal="center" if is_total else "left", vertical="center")
+        for j, parent in enumerate(r[1]):
+            c = cell_put(ws, row, 2 + j, parent, fill, is_total)
+            c.alignment = Alignment(horizontal="left", vertical="center")
+        pdm, dss = r[2]
+        for j, value in enumerate((pdm, dss, sd(dss, pdm))):
+            cell_put(ws, row, first + j, value, fill, is_total,
+                     "0.00%" if j == 2 else "0")
+    ws.row_dimensions[1].height, ws.row_dimensions[2].height = 32, 50
+    ws.column_dimensions["A"].width = 36
+    for col in range(2, 2 + npar):
+        ws.column_dimensions[L(col)].width = 30
+    for col in range(first, last + 1):
+        ws.column_dimensions[L(col)].width = 20
+    ws.freeze_panes = ws.cell(3, 2)
+
+
+def make_dss_single_report(rows, rank, levels, label, hide_zero, sort, desc):
+    """Build a one-day DSS workbook from a single Delivery Mobile App Usage export."""
+    wb = Workbook()
+    wb.remove(wb.active)
+    previews, notes = {}, []
+    need = {"Division": 0, "Sub Division": 1, "Office": 2}
+    data = dss_aggregate(rows, "Division")  # used below only to compute totals consistently
+    for level in levels:
+        if need[level] > rank:
+            notes.append(f"{level}-wise report skipped - it needs a "
+                         f"{'Sub Division Level or Office Level' if level == 'Sub Division' else 'Office Level'} export.")
+            continue
+        aggregated = dss_aggregate(rows, level)
+        items = []
+        for item in aggregated.values():
+            if hide_zero and not any(item[2]):
+                continue
+            items.append((item[0], item[1], item[2]))
+        keys = {
+            "Name (A-Z)": lambda r: r[0].lower(),
+            "Period 1 Mobile Usage": lambda r: sd(r[2][1], r[2][0]),
+            "Period 2 Mobile Usage": lambda r: sd(r[2][1], r[2][0]),
+            "% Difference": lambda r: sd(r[2][1], r[2][0]),
+            "Period 1 PDM article count": lambda r: r[2][0],
+            "Period 2 PDM article count": lambda r: r[2][0],
+        }
+        items.sort(key=keys.get(sort, keys["Name (A-Z)"]), reverse=desc)
+        total_counts = [sum(item[2][i] for item in items) for i in (0, 1)]
+        total = ("Total", [""] * len(LEVEL_PARENTS[level]), total_counts)
+        write_dss_single_sheet(wb.create_sheet(f"DSS App - {level}"), level, label, items, total)
+        cols = ([f"Name of the {level}"] + LEVEL_PARENTS[level]
+                + [f"{label} - Total PDM article count",
+                   f"{label} - Total DSS article count", f"{label} - Mobile Usage"])
+        preview_rows = [[name] + parents + [counts[0], counts[1], sd(counts[1], counts[0])]
+                        for name, parents, counts in items + [total]]
+        previews[level] = pd.DataFrame(preview_rows, columns=cols)
+    if not previews:
+        raise ValueError(" ".join(notes) or "No report could be generated for the selected level.")
+    return to_bytes(wb), previews, notes
 
 
 def make_dss_report(rows1, rank1, rows2, rank2, levels, lab1, lab2, hide_zero, sort, desc):
@@ -2240,13 +2330,15 @@ def page_day(st):
                             height=320, key="dd_list")
         names = [x.strip() for x in text.splitlines() if x.strip()]
     fmt = sb.selectbox("Report format", FORMATS, index=1 if is_list else 0)       # follows the office choice
-    msort = sb.selectbox("Sort rows by", MISSENT_SORT, index=0 if is_list else 1) if fmt == FORMATS[1] else None
+    sort_by = sb.selectbox("Sort rows by", MISSENT_SORT if fmt == FORMATS[1] else DAY_SORT)   # default: later date's %
+    order = sb.radio("Order", ORDERS, index=1, key="dd_order")
     title = sb.text_input("Report title", "Speed Post Document", key="dd_title")
     st.title("Day-wise Comparison - Redirection / Missent")
     st.info("Upload the full all-offices file of the **earlier date** and of the **later date** (same product, "
             "e.g. Speed Letter). Choose the offices (DCs, NDCs, NDCs + DCs, or the list of 26 offices) and the "
-            "format: **Redirection** (% on Received, Summary + Detailed sheets, sorted by % Inc/Dec) or "
-            "**Missent** (% on Same Day Invoiced, one sheet).")
+            "format: **Redirection** (% on Received, Summary + Detailed sheets) or "
+            "**Missent** (% on Same Day Invoiced, one sheet). Rows are sorted by the later date's Redirection % "
+            "(highest first); change **Sort rows by** and **Order** in the sidebar to sort by any column.")
     if not (f1 and f2):
         return
     try:
@@ -2260,9 +2352,9 @@ def page_day(st):
             if not g1 or not g2:
                 raise ValueError("no matching offices found in one of the files")
         if fmt == FORMATS[0]:
-            rows, total = day_compare(g1, g2)
+            rows, total = day_compare(g1, g2, sort_by, order == ORDERS[1])
         else:
-            mrows, mtotal = missent_rows(g1, g2, msort)
+            mrows, mtotal = missent_rows(g1, g2, sort_by, order == ORDERS[1])
     except Exception as e:
         st.error(f"Could not make the comparison: {e}")
         return
@@ -2500,48 +2592,86 @@ def page_text(st):
 def page_dss(st):
     sb = st.sidebar
     today = datetime.date.today()
-    last_prev = today.replace(day=1) - datetime.timedelta(days=1)
     sb.divider()
     sb.header("Report Options")
     lv = sb.multiselect("Report level", list(LEVELS), default=["Division-wise"], key="dss_lv")
     sort_by = sb.selectbox("Sort by", DSS_SORT, key="dss_sort")
     order = sb.radio("Order", ORDERS, key="dss_order")
-    hide_zero = sb.checkbox("Hide offices with no articles in both periods", value=True, key="dss_hide")
-    files, dates = {}, {}
-    for k, d_from, d_to in ((1, last_prev.replace(day=1), last_prev), (2, today.replace(day=1), today)):
-        sb.divider()
-        sb.header(f"Period {k}")
+    hide_zero = sb.checkbox("Hide offices with no articles", value=True, key="dss_hide")
+
+    sb.divider()
+    sb.header("Report date")
+    report_date = sb.date_input("Date", today, key="dss_single_date")
+    single_file = sb.file_uploader(
+        "Excel/CSV file (Delivery Mobile App Usage export)",
+        type=["csv", "xlsx"], key="dss_single_file"
+    )
+
+    with sb.expander("Compare two dates (optional)", expanded=False):
+        sb.caption("Upload both period files to create the existing comparison report.")
         ca, cb = sb.columns(2)
-        dates[k] = (ca.date_input("From", d_from, key=f"dss_a{k}"), cb.date_input("To", d_to, key=f"dss_b{k}"))
-        files[k] = sb.file_uploader(f"Period {k} file (Delivery Mobile App Usage export)", type=["csv", "xlsx"],
-                                    key=f"dss_f{k}")
+        date1 = ca.date_input("Period 1 date", today - datetime.timedelta(days=1), key="dss_a1")
+        date2 = cb.date_input("Period 2 date", today, key="dss_a2")
+        file1 = st.file_uploader("Period 1 file", type=["csv", "xlsx"], key="dss_f1")
+        file2 = st.file_uploader("Period 2 file", type=["csv", "xlsx"], key="dss_f2")
+
     st.title("DSS App Report")
-    st.info("Pick the report level and the dates of the two periods in the sidebar, then upload the "
-            "**Delivery Mobile App Usage** export of each period. Mobile Usage = DSS article count / PDM article "
-            "count, and % Difference = Period 2 usage minus Period 1 usage (green = usage went up, red = went down).")
+    st.info(
+        "Upload one Delivery Mobile App Usage Excel/CSV file and select its date to generate "
+        "a one-day DSS report. The report shows PDM article count, DSS article count and "
+        "Mobile Usage = DSS article count / PDM article count. To compare two dates, upload "
+        "both files in the optional comparison section."
+    )
     if not lv:
         st.warning("Select at least one report level in the sidebar.")
         return
-    if not (files[1] and files[2]):
-        return
+
     try:
-        (r1, k1), (r2, k2) = read_dss(files[1]), read_dss(files[2])
-        txt = lambda k: f"{dates[k][0]:%d.%m.%Y} - {dates[k][1]:%d.%m.%Y}"
-        data, previews, notes = make_dss_report(r1, k1, r2, k2, [LEVELS[k] for k in LEVELS if k in lv],
-                                                txt(1), txt(2), hide_zero, sort_by, order == ORDERS[1])
+        # Two-period comparison takes priority only when both comparison files are supplied.
+        if file1 and file2:
+            (r1, k1), (r2, k2) = read_dss(file1), read_dss(file2)
+            lab1, lab2 = date1.strftime("%d.%m.%Y"), date2.strftime("%d.%m.%Y")
+            data, previews, notes = make_dss_report(
+                r1, k1, r2, k2, [LEVELS[k] for k in LEVELS if k in lv],
+                lab1, lab2, hide_zero, sort_by, order == ORDERS[1]
+            )
+            download_name = "DSS_App_Comparison_Report.xlsx"
+            download_label = "Download DSS App Comparison Report (Excel)"
+        elif file1 or file2:
+            st.warning("For a two-date comparison, upload both Period 1 and Period 2 files. "
+                       "Otherwise use the single-day upload above.")
+            return
+        elif single_file:
+            rows, rank = read_dss(single_file)
+            label = report_date.strftime("%d.%m.%Y")
+            data, previews, notes = make_dss_single_report(
+                rows, rank, [LEVELS[k] for k in LEVELS if k in lv],
+                label, hide_zero, sort_by, order == ORDERS[1]
+            )
+            download_name = "DSS_App_One_Day_Report.xlsx"
+            download_label = "Download One-Day DSS App Report (Excel)"
+        else:
+            return
     except Exception as e:
         st.error(f"Could not make the report: {e}")
         return
-    for n in notes:
-        st.warning(n)
-    st.download_button("Download DSS App Report (Excel)", data, "DSS_App_Report.xlsx", XLSX, type="primary")
+
+    for note in notes:
+        st.warning(note)
+    st.download_button(download_label, data, download_name, XLSX, type="primary")
     for tab, df in zip(st.tabs([f"{k}-wise" for k in previews]), previews.values()):
-        fmt = {c: ("{:.2%}" if ("Usage" in c or "Difference" in c) else "{:,.0f}") for c in df.columns[1 + df.shape[1] - 7 - 1:]
-               if c != df.columns[0]}
+        fmt = {
+            c: ("{:.2%}" if ("Usage" in c or "Difference" in c) else "{:,.0f}")
+            for c in df.columns if c != df.columns[0]
+        }
         sty = df.style.format({c: f for c, f in fmt.items() if c in df.columns})
         diff = [c for c in df.columns if c == "% Difference"]
-        mapper = getattr(sty, "map", None) or sty.applymap
-        sty = mapper(lambda v: "color: red" if v < -1e-9 else "color: green" if v > 1e-9 else "", subset=diff)
+        if diff:
+            mapper = getattr(sty, "map", None) or sty.applymap
+            sty = mapper(
+                lambda v: "color: red" if v < -1e-9 else "color: green" if v > 1e-9 else "",
+                subset=diff
+            )
         df_show(tab, sty)
 
 
