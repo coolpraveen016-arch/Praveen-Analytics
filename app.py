@@ -1365,6 +1365,13 @@ def make_cod_report(p1, p2, levels, sort, desc):
         for prefix, labels, ds in sheets:
             if level != "Office":
                 rows, total = cod_rows(ds, sort, desc)
+                if level == "Sub Division":
+                    # Keep Sub Divisions grouped under their parent Division:
+                    # Division A-Z first, then Sub Division A-Z within each Division.
+                    rows.sort(key=lambda r: (
+                        (r[1][0] if r[1] else "").strip().lower(),
+                        r[0].strip().lower()
+                    ))
                 if level == "Division":
                     short_tag = {"Period 1": "P1", "Period 2": "P2", "Comparison": "CMP"}.get(prefix, "DIV")
                     sheet_name = f"{short_tag}-Division"
