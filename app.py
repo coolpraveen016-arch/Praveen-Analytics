@@ -1069,86 +1069,131 @@ def write_dss_sheet(ws, level, label1, label2, rows, total):
 
 
 def write_dss_single_sheet(ws, level, label, rows, total):
-    """One-day DSS report: PDM count, DSS count and mobile usage only."""
+    """One-day DSS report with optional previous-day usage and day-on-day change."""
     npar = len(LEVEL_PARENTS[level])
     n0 = 1 + npar
     first = n0 + 1
-    last = n0 + 3
-    for j, h in enumerate([f"Name of the {level}"] + LEVEL_PARENTS[level]):
-        cell_put(ws, 1, j + 1, h, LAVENDER, True)
-        cell_put(ws, 2, j + 1, None, LAVENDER)
-        ws.merge_cells(start_row=1, start_column=j + 1, end_row=2, end_column=j + 1)
-    for k, h in enumerate(("Total PDM article count", "Total DSS article count", "Mobile Usage")):
-        cell_put(ws, 1, first + k, label if k == 0 else None, LAVENDER, True)
-        cell_put(ws, 2, first + k, h, PEACH, True)
-    for k, r in enumerate(rows + [total]):
-        is_total, row = k == len(rows), 3 + k
-        fill = YELLOW if is_total else None
-        c = cell_put(ws, row, 1, r[0], fill, is_total)
-        c.alignment = Alignment(horizontal="center" if is_total else "left", vertical="center")
-        for j, parent in enumerate(r[1]):
-            c = cell_put(ws, row, 2 + j, parent, fill, is_total)
-            c.alignment = Alignment(horizontal="left", vertical="center")
-        pdm, dss = r[2]
-        for j, value in enumerate((pdm, dss, sd(dss, pdm))):
-            cell_put(ws, row, first + j, value, fill, is_total,
-                     "0.00%" if j == 2 else "0")
-    ws.row_dimensions[1].height, ws.row_dimensions[2].height = 32, 50
+    last = n0 + 6
+    title_fill = PatternFill("solid", fgColor="FFFF00")
+    header_fill = PatternFill("solid", fgColor="BDD7EE")
+    low_fill = PatternFill("solid", fgColor="F4CCCC")
+    up_fill = PatternFill("solid", fgColor="C6EFCE")
+    total_fill = PatternFill("solid", fgColor="92D050")
+
+    headers = ([f"Name of the {level}"] + LEVEL_PARENTS[level]
+               + ["Total PDMS Invoiced count", "Total DSS Invoiced count",
+                  "% of Mobile Usage", "Previous day's %",
+                  "Increase/decrease"])
+    for col, heading in enumerate(headers, 1):
+        cell_put(ws, 1, col, heading, header_fill, True)
+    # Merge the report title above the column headers.
+    ws.insert_rows(1)
+    title = cell_put(ws, 1, 1, f"Delivery Mobile App Usage Report dated {label}",
+                     title_fill, True)
+    title.font = Font(name="Calibri", bold=True, size=14, color="000000")
+    title.alignment = Alignment(horizontal="center", vertical="center")
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
+    ws.row_dimensions[1].height = 30
+
+    # Column headings are now on row 2.
+    for col, heading in enumerate(headers, 1):
+        c = cell_put(ws, 2, col, heading, header_fill, True)
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    for idx, r in enumerate(rows + [total]):
+        is_total = idx == len(rows)
+        row_num = 3 + idx
+        base_fill = total_fill if is_total else None
+        name, parents, counts, prev_usage, change = r
+        vals = [name] + parents + [counts[0], counts[1], sd(counts[1], counts[0]),
+                                  prev_usage, change]
+        for col, value in enumerate(vals, 1):
+            fill = base_fill
+            color = None
+            fmt = "0"
+            if col == n0 + 3:  # current mobile usage
+                fmt = "0.00%"
+                if not is_total and value is not None and value < 0.95:
+                    fill, color = low_fill, "C00000"
+            elif col == n0 + 4:  # previous day's usage
+                fmt = "0.00%"
+            elif col == n0 + 5:  # day-on-day difference
+                fmt = "0.00%"
+                if not is_total and value is not None:
+                    if value < -1e-9:
+                        fill, color = low_fill, "C00000"
+                    elif value > 1e-9:
+                        fill, color = up_fill, "008000"
+            c = cell_put(ws, row_num, col, value, fill, is_total, fmt, color)
+            c.alignment = Alignment(horizontal="center" if col <= n0 else "right",
+                                    vertical="center")
+
+    ws.row_dimensions[2].height = 48
     ws.column_dimensions["A"].width = 36
     for col in range(2, 2 + npar):
         ws.column_dimensions[L(col)].width = 30
-    for col in range(first, last + 1):
+    for col in range(n0 + 1, last + 1):
         ws.column_dimensions[L(col)].width = 20
     ws.freeze_panes = ws.cell(3, 2)
 
-
-def make_dss_single_report(rows, rank, levels, label, hide_zero, sort, desc):
-    """Build a one-day DSS workbook from a single Delivery Mobile App Usage export."""
+def make_dss_single_report(rows, rank, levels, label, hide_zero, sort, desc,
+                           previous_rows=None, previous_rank=None, previous_label="Previous day"):
+    """Build a one-day DSS workbook with optional previous-day usage comparison."""
     wb = Workbook()
     wb.remove(wb.active)
     previews, notes = {}, []
     need = {"Division": 0, "Sub Division": 1, "Office": 2}
-    data = dss_aggregate(rows, "Division")  # used below only to compute totals consistently
+    previous_rows = previous_rows or []
     for level in levels:
-        if need[level] > rank:
-            notes.append(f"{level}-wise report skipped - it needs a "
-                         f"{'Sub Division Level or Office Level' if level == 'Sub Division' else 'Office Level'} export.")
+        required_rank = need[level]
+        if required_rank > rank or (previous_rows and required_rank > (previous_rank or 0)):
+            notes.append(f"{level}-wise report skipped - the current and previous-day files must contain {level.lower()}-level data.")
             continue
-        aggregated = dss_aggregate(rows, level)
+        current = dss_aggregate(rows, level)
+        previous = dss_aggregate(previous_rows, level) if previous_rows else {}
         items = []
-        for item in aggregated.values():
+        for key, item in current.items():
             if hide_zero and not any(item[2]):
                 continue
-            items.append((item[0], item[1], item[2]))
-        keys = {
+            prev = previous.get(key)
+            prev_usage = sd(prev[2][1], prev[2][0]) if prev else None
+            usage = sd(item[2][1], item[2][0])
+            change = usage - prev_usage if prev_usage is not None else None
+            items.append((item[0], item[1], item[2], prev_usage, change))
+
+        sort_keys = {
             "Name (A-Z)": lambda r: r[0].lower(),
             "Period 1 Mobile Usage": lambda r: sd(r[2][1], r[2][0]),
             "Period 2 Mobile Usage": lambda r: sd(r[2][1], r[2][0]),
-            "% Difference": lambda r: sd(r[2][1], r[2][0]),
+            "% Difference": lambda r: r[4] if r[4] is not None else -float("inf"),
             "Period 1 PDM article count": lambda r: r[2][0],
             "Period 2 PDM article count": lambda r: r[2][0],
         }
-        items.sort(key=keys.get(sort, keys["Name (A-Z)"]), reverse=desc)
+        items.sort(key=sort_keys.get(sort, sort_keys["Name (A-Z)"]), reverse=desc)
         total_counts = [sum(item[2][i] for item in items) for i in (0, 1)]
-        total = ("Total", [""] * len(LEVEL_PARENTS[level]), total_counts)
+        total_usage = sd(total_counts[1], total_counts[0])
+        prev_counts = [sum(v[2][i] for v in previous.values()) for i in (0, 1)] if previous_rows else [0, 0]
+        total_prev_usage = sd(prev_counts[1], prev_counts[0]) if previous_rows else None
+        total_change = total_usage - total_prev_usage if total_prev_usage is not None else None
+        total = ("Total", [""] * len(LEVEL_PARENTS[level]), total_counts,
+                 total_prev_usage, total_change)
+
         ws = wb.create_sheet(f"DSS App - {level}")
         write_dss_single_sheet(ws, level, label, items, total)
-        ws.insert_rows(1)
-        title_cell = cell_put(ws, 1, 1, f"Delivery Mobile App Usage Report dated {label}",
-                              PatternFill("solid", fgColor="DDA0DD"), True)
-        title_cell.font = Font(name="Calibri", bold=True, size=14, color="7030A0")
-        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ws.max_column)
-        ws.row_dimensions[1].height = 30
         cols = ([f"Name of the {level}"] + LEVEL_PARENTS[level]
-                + [f"{label} - Total PDM article count",
-                   f"{label} - Total DSS article count", f"{label} - Mobile Usage"])
-        preview_rows = [[name] + parents + [counts[0], counts[1], sd(counts[1], counts[0])]
-                        for name, parents, counts in items + [total]]
+                + [f"{label} - Total PDMS Invoiced count",
+                   f"{label} - Total DSS Invoiced count",
+                   f"{label} - % of Mobile Usage",
+                   f"{previous_label} - Previous day's %",
+                   "Increase/decrease"])
+        preview_rows = [
+            [name] + parents + [counts[0], counts[1], sd(counts[1], counts[0]), prev, change]
+            for name, parents, counts, prev, change in items + [total]
+        ]
         previews[level] = pd.DataFrame(preview_rows, columns=cols)
     if not previews:
         raise ValueError(" ".join(notes) or "No report could be generated for the selected level.")
     return to_bytes(wb), previews, notes
-
 
 def make_dss_report(rows1, rank1, rows2, rank2, levels, lab1, lab2, hide_zero, sort, desc):
     wb = Workbook()
@@ -2951,6 +2996,13 @@ def page_dss(st):
         "Excel/CSV file (Delivery Mobile App Usage export)",
         type=["csv", "xlsx"], key="dss_single_file"
     )
+    previous_file = sb.file_uploader(
+        "Previous day's file (optional, to show Previous day's % and Increase/decrease)",
+        type=["csv", "xlsx"], key="dss_previous_file"
+    )
+    previous_date = sb.date_input(
+        "Previous day's date", today - datetime.timedelta(days=1), key="dss_previous_date"
+    )
 
     with sb.expander("Compare two dates (optional)", expanded=False):
         sb.caption("Upload both period files to create the existing comparison report.")
@@ -2964,8 +3016,9 @@ def page_dss(st):
     st.info(
         "Upload one Delivery Mobile App Usage Excel/CSV file and select its date to generate "
         "a one-day DSS report. The report shows PDM article count, DSS article count and "
-        "Mobile Usage = DSS article count / PDM article count. To compare two dates, upload "
-        "both files in the optional comparison section."
+        "Mobile Usage = DSS article count / PDM article count. Optionally upload the previous "
+        "day file to show Previous day's % and Increase/decrease. To compare two reporting "
+        "periods, upload both files in the optional comparison section."
     )
     if not lv:
         st.warning("Select at least one report level in the sidebar.")
@@ -2990,12 +3043,16 @@ def page_dss(st):
             return
         elif single_file:
             rows, rank = read_dss(single_file)
+            prev_rows, prev_rank = (read_dss(previous_file) if previous_file else ([], None))
             message_rows = rows
             message_date = report_date.strftime("%d.%m.%Y")
             label = report_date.strftime("%d.%m.%Y")
+            previous_label = previous_date.strftime("%d.%m.%Y")
             data, previews, notes = make_dss_single_report(
                 rows, rank, [LEVELS[k] for k in LEVELS if k in lv],
-                label, hide_zero, sort_by, order == ORDERS[1]
+                label, hide_zero, sort_by, order == ORDERS[1],
+                previous_rows=prev_rows, previous_rank=prev_rank,
+                previous_label=previous_label
             )
             download_name = "DSS_App_One_Day_Report.xlsx"
             download_label = "Download One-Day DSS App Report (Excel)"
@@ -3010,16 +3067,27 @@ def page_dss(st):
     st.download_button(download_label, data, download_name, XLSX, type="primary")
     for tab, df in zip(st.tabs([f"{k}-wise" for k in previews]), previews.values()):
         fmt = {
-            c: ("{:.2%}" if ("Usage" in c or "Difference" in c) else "{:,.0f}")
+            c: ("{:.2%}" if ("Usage" in c or "Difference" in c or "Previous day's %" in c
+                              or c == "Increase/decrease") else "{:,.0f}")
             for c in df.columns if c != df.columns[0]
         }
         sty = df.style.format({c: f for c, f in fmt.items() if c in df.columns})
-        diff = [c for c in df.columns if c == "% Difference"]
-        if diff:
-            mapper = getattr(sty, "map", None) or sty.applymap
+        mapper = getattr(sty, "map", None) or sty.applymap
+        current_cols = [c for c in df.columns if c.endswith("% of Mobile Usage")]
+        change_cols = [c for c in df.columns if c == "Increase/decrease"]
+        if current_cols:
             sty = mapper(
-                lambda v: "color: red" if v < -1e-9 else "color: green" if v > 1e-9 else "",
-                subset=diff
+                lambda v: "background-color: #F4CCCC; color: #C00000"
+                if pd.notna(v) and v < 0.95 else "",
+                subset=current_cols
+            )
+        if change_cols:
+            sty = mapper(
+                lambda v: ("background-color: #F4CCCC; color: #C00000"
+                           if pd.notna(v) and v < -1e-9
+                           else "background-color: #C6EFCE; color: #008000"
+                           if pd.notna(v) and v > 1e-9 else ""),
+                subset=change_cols
             )
         df_show(tab, sty)
 
