@@ -2595,9 +2595,20 @@ def hq_performance_message(period_data, date_label, targets):
     def aggregate_keys(keys, rows_kind):
         aggregates = []
         for key in keys:
-            if key in period_data:
-                record = period_data[key]
-                rows = record[1] if rows_kind == "all" else record[2]
+            if key not in period_data:
+                continue
+            record = period_data[key]
+            row_groups = record[1] if rows_kind == "all" else record[2]
+            if not row_groups:
+                continue
+
+            # hq_read_period stores one row-list per uploaded source file:
+            # record[1] = [rows_from_file_1, rows_from_file_2, ...].
+            # Aggregate each source separately, then combine by Division.
+            # Also accept a flat row-list defensively for older callers.
+            if isinstance(row_groups[0], dict):
+                row_groups = [row_groups]
+            for rows in row_groups:
                 if rows:
                     aggregates.append(hq_aggregate(rows, "Division"))
         return hq_add(aggregates) if aggregates else {}
