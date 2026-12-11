@@ -2578,6 +2578,102 @@ def hq_read_period(st, f, tag):
     return out
 
 
+
+def hq_performance_message(period_data, date_label, targets):
+    """Build WhatsApp-ready Delivery Transit Analysis text from one reporting period.
+    Percentage denominator follows the sample message: Invoiced.
+    """
+    product_specs = [
+        ("All Products", ["ap_all"], ["ap_bo"], targets["all"]),
+        ("Speed Post Document", ["sl_all"], ["sl_bo"], targets["document"]),
+        ("Parcel", ["sp_all", "rp_all"], ["sp_bo", "rp_bo"], targets["parcel"]),
+    ]
+
+    def aggregate_keys(keys, rows_kind):
+        aggregates = []
+        for key in keys:
+            if key in period_data:
+                record = period_data[key]
+                rows = record[1] if rows_kind == "all" else record[2]
+                if rows:
+                    aggregates.append(hq_aggregate(rows, "Division"))
+        return hq_add(aggregates) if aggregates else {}
+
+    def total_counts(agg):
+        return [sum(v[2][i] for v in agg.values()) for i in range(5)]
+
+    def pct_metrics(counts):
+        m = hq_metrics(counts, False)  # percentages based on invoiced, matching sample report
+        return m[4] * 100, m[6] * 100, m[8] * 100
+
+    def fmt(v):
+        return f"{v:.2f}%"
+
+    sections = []
+    for product, all_keys, bo_keys, target in product_specs:
+        all_data = aggregate_keys(all_keys, "all")
+        if not all_data:
+            continue
+        bo_data = aggregate_keys(bo_keys, "bo")
+        scopes = [("All offices", all_data)]
+        if bo_data:
+            scopes += [("B.Os", bo_data), ("Excluding B.O", hq_sub(all_data, bo_data))]
+
+        lines = [f"This is regarding the Delivery Transit Analysis report ({product}) from: *{date_label}*"]
+        for idx, (scope_name, scope_data) in enumerate(scopes, 1):
+            succ, redir, ret = pct_metrics(total_counts(scope_data))
+            lines += [
+                "",
+                f"{idx}. Delivery Performance {product} -{scope_name}:",
+                f"* Successful Daily Target : {target['success']:g}%",
+                f"* Achieved Successful Delivery: {fmt(succ)}",
+                f"* Redirection Target : {target['redirection']:g}%",
+                f"* Redirection Percentage: {fmt(redir)}",
+                f"* Return Target : {target['return']:g}%",
+                f"* Return Percentage: {fmt(ret)}",
+            ]
+            poor = []
+            for name, item in scope_data.items():
+                ds, dr, rt = pct_metrics(item[2])
+                if ds < target["success"]:
+                    poor.append((name, ds))
+            poor.sort(key=lambda x: (x[1], x[0].lower()))
+            if poor:
+                lines.append("Poor Performing Division")
+                lines.extend(f"* {name}: {fmt(value)}" for name, value in poor)
+        lines += [
+            "",
+            f"All the Divisions are requested to ensure {target['success']:g}% of Successful delivery performance on a daily basis and take action to curtail the Redirection and Return."
+        ]
+        sections.append("\n".join(lines))
+    return "\n\n\n".join(sections)
+
+
+def hq_target_controls(sb):
+    """Editable default targets for each HQ D+0 product group."""
+    defaults = {
+        "all": ("All Products", 85.0, 2.0, 10.0),
+        "document": ("Speed Post Document", 85.0, 2.0, 10.0),
+        "parcel": ("Parcels", 85.0, 3.0, 2.0),
+    }
+    targets = {}
+    sb.divider()
+    with sb.expander("Delivery Performance Targets (editable)", expanded=True):
+        sb.caption("Change these targets whenever Directorate instructions are revised.")
+        for key, (label, success, redirection, returned) in defaults.items():
+            sb.markdown(f"**{label}**")
+            c1, c2, c3 = sb.columns(3)
+            targets[key] = {
+                "success": c1.number_input("Successful %", min_value=0.0, max_value=100.0,
+                                           value=success, step=0.5, key=f"hq_target_{key}_success"),
+                "redirection": c2.number_input("Redirection %", min_value=0.0, max_value=100.0,
+                                               value=redirection, step=0.5, key=f"hq_target_{key}_redirection"),
+                "return": c3.number_input("Return %", min_value=0.0, max_value=100.0,
+                                          value=returned, step=0.5, key=f"hq_target_{key}_return"),
+            }
+    return targets
+
+
 def page_hq(st):
     sb = st.sidebar
     today = datetime.date.today()
@@ -2601,6 +2697,7 @@ def page_hq(st):
     order = sb.radio("Order", ORDERS, key="hq_order")
     sort_on = sb.radio("Sort using (when comparing)", ["Earlier period", "Later period", "Comparison"], index=1,
                        key="hq_on")
+    targets = hq_target_controls(sb)
     sb.divider()
     sb.header("Upload Report Files")
     sb.caption("Upload the export from the portal at any level. **Office Level** gives Division, Sub Division "
@@ -2688,6 +2785,30 @@ def page_hq(st):
             holder.subheader(title)
             fmt = {c: FMT_PY[f] for c, f in zip(df.columns, fm) if f}
             df_show(holder, df.style.format(fmt))
+
+    # Build a Directorate-ready message from the latest uploaded reporting period.
+    # If Period 2 and Period 3 are both uploaded, use their combined counts.
+    message_period = {}
+    message_dates = None
+    if P.get(2) and P.get(3):
+        message_dates = (dates[2][0], dates[3][1])
+        for key in set(P[2]).intersection(P[3]):
+            x, y = P[2][key], P[3][key]
+            message_period[key] = (x[0], x[1] + y[1], (x[2] + y[2]) if x[2] and y[2] else [],
+                                   min(x[3], y[3]))
+    elif P.get(2):
+        message_period, message_dates = P[2], dates[2]
+    elif P.get(3):
+        message_period, message_dates = P[3], dates[3]
+    else:
+        message_period, message_dates = P[1], dates[1]
+    if message_period:
+        message_date_label = range_text(message_dates[0], message_dates[1])
+        message = hq_performance_message(message_period, message_date_label, targets)
+        st.subheader("Directorate Performance Message")
+        st.caption("The message uses invoiced-based percentages, matching the sample performance statements.")
+        st.text_area("Copy / edit the Delivery Transit Analysis message", value=message,
+                     height=650, key="hq_directorate_message")
 
 
 def page_text(st):
