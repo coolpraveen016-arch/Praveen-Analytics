@@ -2758,7 +2758,7 @@ def make_dss_performance_message(rows, report_date, target=100.0):
         pdm_total += pdm
         dss_total += dss
     overall = sd(dss_total, pdm_total) * 100
-    division_values.sort(key=lambda x: x[0].lower())
+    division_values.sort(key=lambda x: (-x[1], x[0].lower()))
     lines = [
         f"Delivery Mobile App Usage Report dated *{report_date}*",
         "",
