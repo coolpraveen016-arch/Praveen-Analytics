@@ -2062,6 +2062,79 @@ ND_COLORS = {"NDCs": (None, _ND_NDC, _ND_NDC), "24 NDCs": (None, _ND_NDC, _ND_ND
              "NDC DC": (None, _ND_MIX, _ND_MIX), "24 NDC DC": (None, _ND_MIX, _ND_MIX)}
 
 
+# Default manpower strength supplied in the Manpower workbook (14.12.2026).
+# Edit the three strength columns in the sidebar; handling capacity is recalculated automatically.
+ND_DEFAULT_DC_STRENGTH = [
+    ["DC Patancheru", 1, 14, 23], ["Musheerabad IDC", 1, 53, 3],
+    ["Humayunnagar DC", 0, 25, 3], ["Sanathnagar IE DC", 1, 40, 9],
+    ["Vanasthalipuram IDC", 1, 22, 24], ["IDC Charminar", 1, 49, 4],
+    ["IDC HAL", 1, 27, 13], ["SECUNDERABAD IDC", 1, 55, 3],
+    ["Hyderabad GPO IDC", 1, 64, 2], ["Banjara Hills DC", 1, 35, 12],
+    ["IDC Kukatpally", 3, 61, 18], ["DC Shamirpet", 0, 5, 5],
+    ["IDC IDA Jeedimetla", 1, 14, 21], ["Kothaguda DC", 2, 27, 8],
+    ["Lingampally DC", 3, 31, 17], ["IDC Kandlakoya", 0, 3, 13],
+    ["Shamshabad DC", 0, 1, 11], ["Mankhal DC", 0, 0, 9], ["DC Uppal", 1, 22, 22],
+]
+ND_DEFAULT_NDC_STRENGTH = [
+    ["NDC Ibrahim Bagh Lines", 1, 3, 4], ["NDC Trimulgherry", 1, 9, 0],
+    ["NDC Barkatpura", 1, 6, 1], ["NDC Kanchanbagh", 1, 5, 3],
+    ["NDC Rajendranagar", 1, 4, 3], ["NDC ECIL", 1, 5, 3],
+    ["NDC Chitrapuri Colony", 1, 7, 2],
+]
+ND_STRENGTH_COLUMNS = ["Office Name", "4-Wheeler Beats Postman", "2-Wheeler Beats Postman", "GDS"]
+ND_CAPACITY_RATES = {"DC": (70, 90, 60), "NDC": (70, 55, 35)}
+
+def nd_capacity_key(name):
+    return " ".join(re.sub(r"[^a-z0-9 ]", "", str(name).lower()).split())
+
+def nd_capacity_tables(dc_df, ndc_df):
+    """Return office -> handling capacity map and the calculated DC/NDC display tables."""
+    import pandas as pd
+    tables, mapping = {}, {}
+    for kind, df in (("DC", dc_df), ("NDC", ndc_df)):
+        clean = df.copy()
+        clean = clean.dropna(subset=["Office Name"])
+        for c in ND_STRENGTH_COLUMNS[1:]:
+            clean[c] = pd.to_numeric(clean[c], errors="coerce").fillna(0).clip(lower=0)
+        clean["Office Name"] = clean["Office Name"].astype(str).str.strip()
+        a, b, g = ND_CAPACITY_RATES[kind]
+        clean["Total Manpower"] = clean[ND_STRENGTH_COLUMNS[1:]].sum(axis=1)
+        clean["Handling Capacity"] = (clean[ND_STRENGTH_COLUMNS[1]] * a +
+                                       clean[ND_STRENGTH_COLUMNS[2]] * b +
+                                       clean[ND_STRENGTH_COLUMNS[3]] * g).round().astype(int)
+        for _, row in clean.iterrows():
+            if row["Office Name"]:
+                mapping[nd_capacity_key(row["Office Name"])] = int(row["Handling Capacity"])
+        tables[kind] = clean
+    return mapping, tables
+
+def nd_handling_capacity_workbook(tables):
+    """Standalone workbook with DC and NDC manpower inputs and calculated handling capacity."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Handling Capacity"
+    heads = ["Office Name", "4-Wheeler Beats Postman", "2-Wheeler Beats Postman", "GDS",
+             "Total Manpower", "Handling Capacity"]
+    r0 = 1
+    colors_dc = (None, _ND_DC, _ND_DC)
+    colors_ndc = (None, _ND_NDC, _ND_NDC)
+    for kind, label, colors in (("DC", "DC Handling Capacity", colors_dc),
+                                ("NDC", "NDC Handling Capacity", colors_ndc)):
+        df = tables[kind]
+        rows = [[str(x["Office Name"]), int(x[ND_STRENGTH_COLUMNS[1]]), int(x[ND_STRENGTH_COLUMNS[2]]),
+                 int(x[ND_STRENGTH_COLUMNS[3]]), int(x["Total Manpower"]), int(x["Handling Capacity"])]
+                for _, x in df.iterrows()]
+        totals = [sum(row[j] for row in rows) for j in range(1, 6)]
+        rows.append(["Total"] + totals)
+        write_block(ws, 1, label, heads, rows, [None, "#,##0", "#,##0", "#,##0", "#,##0", "#,##0"],
+                    r0, colors)
+        r0 += len(rows) + 3
+    for col, width in enumerate([34, 20, 20, 12, 16, 20], 1):
+        ws.column_dimensions[L(col)].width = width
+    ws.freeze_panes = "B3"
+    return to_bytes(wb)
+
+
 def nd_read_period(st, f, tag):
     """Raw files of one period -> {product: {key: [office, [division, sub division], counts]}} (sheet order).
     The 24 files have one row per product, so rows of the same office are added up. '24 NDC DC' = DCs then NDCs."""
@@ -2122,42 +2195,52 @@ def _nd_widths(ws, ncols, cmp_):
     ws.column_dimensions["B"].width = 27
     ws.column_dimensions["C"].width = 32
     ws.column_dimensions["D"].width = 30
-    for col in range(5, ncols + 1):
+    ws.column_dimensions["E"].width = 18  # Handling Capacity
+    for col in range(6, ncols + 1):
         ws.column_dimensions[L(col)].width = 14
     ws.freeze_panes = "A4" if cmp_ else "A3"
 
 
-def nd_single_sheet(ws, title, items, metrics, prod):
-    heads = ND_NAMES + [m[0] for m in metrics]
-    table = [[i + 1, div, sub, n] + [m[1](c) for m in metrics] for i, (n, sub, div, c, _) in enumerate(items)]
+def nd_single_sheet(ws, title, items, metrics, prod, capacity_map=None):
+    capacity_map = capacity_map or {}
+    name_heads = ND_NAMES + ["Handling Capacity"]
+    heads = name_heads + [m[0] for m in metrics]
+    table = [[i + 1, div, sub, n, capacity_map.get(nd_capacity_key(n), 0)] +
+             [m[1](c) for m in metrics] for i, (n, sub, div, c, _) in enumerate(items)]
     tot = [sum(it[3][k] for it in items) for k in range(5)]
-    table.append(["", "", "", "Total"] + [m[1](tot) for m in metrics])
-    fmts = [None] * 4 + [m[2] for m in metrics]
+    total_capacity = sum(capacity_map.get(nd_capacity_key(it[0]), 0) for it in items)
+    table.append(["", "", "", "Total", total_capacity] + [m[1](tot) for m in metrics])
+    fmts = [None] * 5 + [m[2] for m in metrics]
     write_block(ws, 1, title, heads, table, fmts, 1, ND_COLORS[prod])
     _nd_widths(ws, len(heads), False)
     return heads, table, fmts
 
 
-def nd_cmp_sheet(ws, title, tops, items, metrics, prod):
+def nd_cmp_sheet(ws, title, tops, items, metrics, prod, capacity_map=None):
+    capacity_map = capacity_map or {}
     heads = [m[0] for m in metrics]
     fm = [m[2] for m in metrics]
     t1 = [sum(it[3][k] for it in items) for k in range(5)]
     t2 = [sum(it[4][k] for it in items) for k in range(5)]
+    total_capacity = sum(capacity_map.get(nd_capacity_key(it[0]), 0) for it in items)
     table = []
     for i, (n, sub, div, c1, c2) in enumerate(items + [("Total", "", "", t1, t2)]):
         v1, v2 = [m[1](c1) for m in metrics], [m[1](c2) for m in metrics]
-        table.append(["" if n == "Total" else i + 1, div, sub, n] + v1 + v2 + [round(y - x, 4) for x, y in zip(v1, v2)])
+        cap = total_capacity if n == "Total" else capacity_map.get(nd_capacity_key(n), 0)
+        table.append(["" if n == "Total" else i + 1, div, sub, n, cap] + v1 + v2 + [round(y - x, 4) for x, y in zip(v1, v2)])
     fmts = fm + fm + [CHG[f] for f in fm]
-    write_trio(ws, 1, title, ND_NAMES, heads, table, tops, fmts, [m[3] for m in metrics], ND_COLORS[prod])
-    _nd_widths(ws, 4 + 3 * len(heads), True)
-    return heads, table, [None] * 4 + fmts
+    name_heads = ND_NAMES + ["Handling Capacity"]
+    write_trio(ws, 1, title, name_heads, heads, table, tops, fmts, [m[3] for m in metrics], ND_COLORS[prod])
+    _nd_widths(ws, 5 + 3 * len(heads), True)
+    return heads, table, [None] * 5 + fmts
 
 
-def nd_workbook(A, D, detailed, sort=ND_SORTS[0]):
+def nd_workbook(A, D, detailed, sort=ND_SORTS[0], capacity_map=None):
     """A = {1: .., 2: .., 3: ..} (nd_read_period results); D = {k: (from, to)}.
     Sheet groups like the HQ reports: every period, Period 2 vs 3, Period 2 + 3, Period 1 vs (2 + 3 | 2 | 3).
     One period only -> plain sheet names exactly as in the sample workbooks."""
     metrics = ND_DETAILED if detailed else ND_BRIEF
+    capacity_map = capacity_map or {}
     wb = Workbook()
     wb.remove(wb.active)
     previews, notes = {}, []
@@ -2174,7 +2257,7 @@ def nd_workbook(A, D, detailed, sort=ND_SORTS[0]):
             if prod in pd_:
                 ws = wb.create_sheet(f"{prefix}{prod}")
                 title = f"{ND_CORE[prod]} -{rng}"
-                heads, table, fm = nd_single_sheet(ws, title, nd_items(pd_[prod], None, sort_for(prod)), metrics, prod)
+                heads, table, fm = nd_single_sheet(ws, title, nd_items(pd_[prod], None, sort_for(prod)), metrics, prod, capacity_map)
                 previews[ws.title] = (title, pd.DataFrame(table, columns=heads), fm)
 
     def add_cmp(early, late, labels, rngs, prefix):
@@ -2184,8 +2267,8 @@ def nd_workbook(A, D, detailed, sort=ND_SORTS[0]):
                 title = f"{ND_CORE[prod]} -{labels[0]} {rngs[0]} vs {labels[1]} {rngs[1]}"
                 tops = (f"{labels[0]} : {rngs[0]}", f"{labels[1]} : {rngs[1]}", f"{labels[0]} Vs {labels[1]}")
                 heads, table, fm = nd_cmp_sheet(ws, title, tops,
-                                                nd_items(early[prod], late[prod], sort_for(prod)), metrics, prod)
-                cols = (ND_NAMES + [f"{labels[0]} - {h}" for h in [m[0] for m in metrics]]
+                                                nd_items(early[prod], late[prod], sort_for(prod)), metrics, prod, capacity_map)
+                cols = (ND_NAMES + ["Handling Capacity"] + [f"{labels[0]} - {h}" for h in [m[0] for m in metrics]]
                         + [f"{labels[1]} - {h}" for h in [m[0] for m in metrics]]
                         + [f"{h} Comparison" for h in [m[0] for m in metrics]])
                 previews[ws.title] = (title, pd.DataFrame(table, columns=cols), fm)
@@ -3419,11 +3502,37 @@ def page_nd(st):
              3: nd_uploaders(sb, "nd3", "Period 3 files (optional)")}
 
     st.title("NDC / DC D+0 Reports")
-    st.info("Upload the raw files of **Period 1** to get the Brief and Detailed Excel (sheets NDCs, DCs, "
-            "NDC DC (All Products) combined, 24 NDCs, 24 DCs, and 24 NDC DC combined 24 Speed Post), the three texts and, "
-            "with two periods, comparison slides. Add **Period 2** "
-            "and it is compared with Period 1. Add **Period 3** as well and Period 2 + Period 3 are added together "
-            "and compared with Period 1. A period with one date only is for that date.")
+    st.info("Upload the raw files of **Period 1** to get the Brief and Detailed Excel. Handling Capacity is added "
+            "to every office-wise report and totalled. Edit the manpower strength below whenever it changes; "
+            "capacity is recalculated automatically. The separate Handling Capacity Excel contains the current "
+            "DC and NDC strength and calculated capacity.")
+
+    # Editable manpower strength; initial values are taken from the supplied Manpower.xlsx.
+    with st.expander("Edit Handling Capacity / Manpower", expanded=False):
+        st.caption("Edit the three manpower counts. Capacity rates: DC = 70 / 90 / 60; NDC = 70 / 55 / 35 "
+                   "articles per 4-wheeler / 2-wheeler / GDS respectively. Add rows for new offices if required.")
+        dc_default = pd.DataFrame(ND_DEFAULT_DC_STRENGTH, columns=ND_STRENGTH_COLUMNS)
+        ndc_default = pd.DataFrame(ND_DEFAULT_NDC_STRENGTH, columns=ND_STRENGTH_COLUMNS)
+        dc_seed = st.session_state.get("nd_dc_strength_seed", dc_default)
+        ndc_seed = st.session_state.get("nd_ndc_strength_seed", ndc_default)
+        dc_edit = st.data_editor(dc_seed, key="nd_dc_strength_editor", num_rows="dynamic", hide_index=True,
+                                 column_config={c: st.column_config.NumberColumn(c, min_value=0, step=1)
+                                                for c in ND_STRENGTH_COLUMNS[1:]},
+                                 use_container_width=True)
+        ndc_edit = st.data_editor(ndc_seed, key="nd_ndc_strength_editor", num_rows="dynamic", hide_index=True,
+                                  column_config={c: st.column_config.NumberColumn(c, min_value=0, step=1)
+                                                 for c in ND_STRENGTH_COLUMNS[1:]},
+                                  use_container_width=True)
+        st.session_state["nd_dc_strength_seed"] = dc_edit.copy()
+        st.session_state["nd_ndc_strength_seed"] = ndc_edit.copy()
+    capacity_map, capacity_tables = nd_capacity_tables(dc_edit, ndc_edit)
+    capacity_xlsx = nd_handling_capacity_workbook(capacity_tables)
+    st.download_button("Download Handling Capacity Excel", capacity_xlsx, "NDC_DC_Handling_Capacity.xlsx", XLSX)
+    cap_cols = st.columns(2)
+    for col, kind, label in ((cap_cols[0], "DC", "DC"), (cap_cols[1], "NDC", "NDC")):
+        dfc = capacity_tables[kind]
+        col.metric(f"{label} total handling capacity", f"{int(dfc['Handling Capacity'].sum()):,}")
+
     try:
         A = {k: nd_read_period(st, files[k], f"Period {k}") for k in (1, 2, 3)}
     except Exception as e:
@@ -3432,8 +3541,8 @@ def page_nd(st):
     if not any(A.values()):
         return
     try:
-        brief, pv_b, notes = nd_workbook(A, dates, False, sort)
-        detailed, pv_d, _ = nd_workbook(A, dates, True, sort)
+        brief, pv_b, notes = nd_workbook(A, dates, False, sort, capacity_map)
+        detailed, pv_d, _ = nd_workbook(A, dates, True, sort, capacity_map)
     except Exception as e:
         st.error(f"Could not make the reports: {e}")
         return
