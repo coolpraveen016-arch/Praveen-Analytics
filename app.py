@@ -1376,9 +1376,13 @@ def write_cod_office_sheet(ws, division, labels, rows, total):
     cell_put(ws, 1, 1, title, title_fill, True, color="C00000")
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
     headers = ["Office Name"]
-    for lab in labels:
-        headers += [f"{lab} - Cash Count", f"{lab} - COD Digital Count",
-                    f"{lab} - Total COD Count", f"{lab} - Digital Transactions (%)"]
+    # The report title already carries the reporting date. Keep column labels concise
+    # and avoid repeating that date in every metric heading.
+    period_names = ["Period 1", "Period 2"] if two else [""]
+    for period_name in period_names:
+        prefix = f"{period_name} - " if period_name else ""
+        headers += [f"{prefix}Cash Count", f"{prefix}COD Digital Count",
+                    f"{prefix}Total COD Count", f"{prefix}Digital Transactions (%)"]
     if two:
         headers += ["Difference (percentage points)"]
     for j, h in enumerate(headers, 1):
@@ -1479,7 +1483,9 @@ def make_cod_report(p1, p2, levels, sort, desc):
                 ws = wb.create_sheet(sheet_name)
                 write_cod_office_sheet(ws, division, labels, office_rows, office_total)
                 cols = ["Office Name"]
-                cols += [f"{lab} - {h}" for lab in labels for h in COD_HEADS]
+                period_names = ["Period 1", "Period 2"] if len(labels) == 2 else [""]
+                cols += [f"{period_name} - {h}" if period_name else h
+                         for period_name in period_names for h in COD_HEADS]
                 if len(labels) == 2:
                     cols += ["Difference (percentage points)"]
                 table = [[r[0]] + [v for block in r[2] for v in block] +
@@ -3123,7 +3129,7 @@ def page_cod(st):
     sb.header("Report Options")
     lv = sb.multiselect("Report level", list(LEVELS), default=["Division-wise"], key="cod_lv")
     sort_by = sb.selectbox("Sort by (latest period)", COD_SORT, key="cod_sort")
-    order = sb.radio("Order", ORDERS, index=1, key="cod_order")
+    order = sb.radio("Order", ORDERS, index=ORDERS.index("Descending (high to low)"), key="cod_order")
     target = sb.number_input("Target set by Directorate (%)", min_value=0.0, max_value=100.0,
                              value=95.0, step=0.5, key="cod_directorate_target")
     files, dates = {}, {}
