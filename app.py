@@ -2013,7 +2013,7 @@ def region_read_period(st, f, tag):
 # ---------- 1m) NDC / DC D+0 reports: Brief + Detailed Excel, comparison slides and texts from the raw files ----------
 ND_PRODUCTS = ["NDCs", "DCs", "NDC DC", "24 NDCs", "24 DCs", "24 NDC DC"]
 ND_CORE = {"NDCs": "Delivery Transit Analysis NDCs", "DCs": "Delivery Transit Analysis DCs",
-           "NDC DC": "Delivery Transit Analysis NDC DC (All Offices)",
+           "NDC DC": "Delivery Transit Analysis NDC DC (All Products)",
            "24 NDCs": "NDC (24 SP)- Delivery Transit Analysis", "24 DCs": "DCs (24 SP)- Delivery Transit Analysis",
            "24 NDC DC": "NDCs/DCs (24 SP)- Delivery Transit Analysis"}
 ND_SLIDE = {"DCs": "IDC", "NDCs": "NDC", "24 DCs": "24 IDC", "24 NDCs": "24 NDC", "24 NDC DC": "24 NDC & IDC"}
@@ -2023,7 +2023,7 @@ ND_FILES = [("ndc_all", "NDCs - All Products file"), ("dc_all", "DCs - All Produ
 ND_BENCH = {"DCs": ("85", "12"), "NDCs": ("90", "5"), "24 DCs": ("", ""), "24 NDCs": ("", ""), "24 NDC DC": ("", "")}
 ND_SORTS = ["Delivery % (best first)", "Return % (lowest first)", "Redirection % (lowest first)",
             "Return + Redirection % (lowest first)"]
-ND_SORT_DEFAULTS = {"NDCs": ND_SORTS[3], "DCs": ND_SORTS[3], "24": ND_SORTS[0]}
+ND_SORT_DEFAULTS = {"NDCs": ND_SORTS[3], "DCs": ND_SORTS[3], "NDC DC": ND_SORTS[3], "24": ND_SORTS[0]}
 ND_TEXT_DEFAULTS = {"ndc": (95.0, 85.0, 5.0, 5.0), "dc": (95.0, 85.0, 5.0, 15.0), "24": (85.0, 85.0, 5.0, 10.0)}
 # metric = (heading, function of counts c = [received, invoiced, delivered, redirected, returned], format, good direction)
 ND_BRIEF = [("Invoiced", lambda c: c[1], "#,##0", 0),
@@ -2159,7 +2159,7 @@ def nd_workbook(A, D, detailed, sort=ND_SORTS[0]):
     have = [k for k in (1, 2, 3) if A.get(k)]
     sort_map = sort if isinstance(sort, dict) else {}
     def sort_for(prod):
-        if prod in ("NDCs", "DCs"):
+        if prod in ("NDCs", "DCs", "NDC DC"):
             return sort_map.get(prod, ND_SORT_DEFAULTS[prod])
         return sort_map.get("24", ND_SORT_DEFAULTS["24"])
 
@@ -3384,6 +3384,9 @@ def page_nd(st):
                              key="nd_sort_ndcs"),
         "DCs": sb.selectbox("DCs sorting", ND_SORTS, index=ND_SORTS.index(ND_SORT_DEFAULTS["DCs"]),
                              key="nd_sort_dcs"),
+        "NDC DC": sb.selectbox("NDC DC (All Products) sorting", ND_SORTS,
+                                index=ND_SORTS.index(ND_SORT_DEFAULTS["NDC DC"]),
+                                key="nd_sort_ndc_dc"),
         "24": sb.selectbox("24 NDCs / DCs sorting", ND_SORTS, index=ND_SORTS.index(ND_SORT_DEFAULTS["24"]),
                             key="nd_sort_24")
     }
@@ -3410,8 +3413,8 @@ def page_nd(st):
              3: nd_uploaders(sb, "nd3", "Period 3 files (optional)")}
 
     st.title("NDC / DC D+0 Reports")
-    st.info("Upload the raw files of **Period 1** to get the Brief and Detailed Excel (sheets NDCs, DCs, NDC DC "
-            "combined All Products, 24 NDCs, 24 DCs, and 24 NDC DC combined 24 Speed Post), the three texts and, "
+    st.info("Upload the raw files of **Period 1** to get the Brief and Detailed Excel (sheets NDCs, DCs, "
+            "NDC DC (All Products) combined, 24 NDCs, 24 DCs, and 24 NDC DC combined 24 Speed Post), the three texts and, "
             "with two periods, comparison slides. Add **Period 2** "
             "and it is compared with Period 1. Add **Period 3** as well and Period 2 + Period 3 are added together "
             "and compared with Period 1. A period with one date only is for that date.")
