@@ -2011,8 +2011,9 @@ def region_read_period(st, f, tag):
 
 
 # ---------- 1m) NDC / DC D+0 reports: Brief + Detailed Excel, comparison slides and texts from the raw files ----------
-ND_PRODUCTS = ["NDCs", "DCs", "24 NDCs", "24 DCs", "24 NDC DC"]              # sheet order of the sample workbooks
+ND_PRODUCTS = ["NDCs", "DCs", "NDC DC", "24 NDCs", "24 DCs", "24 NDC DC"]
 ND_CORE = {"NDCs": "Delivery Transit Analysis NDCs", "DCs": "Delivery Transit Analysis DCs",
+           "NDC DC": "Delivery Transit Analysis NDC DC (All Offices)",
            "24 NDCs": "NDC (24 SP)- Delivery Transit Analysis", "24 DCs": "DCs (24 SP)- Delivery Transit Analysis",
            "24 NDC DC": "NDCs/DCs (24 SP)- Delivery Transit Analysis"}
 ND_SLIDE = {"DCs": "IDC", "NDCs": "NDC", "24 DCs": "24 IDC", "24 NDCs": "24 NDC", "24 NDC DC": "24 NDC & IDC"}
@@ -2020,7 +2021,9 @@ ND_SLIDE_ORDER = ["DCs", "NDCs", "24 DCs", "24 NDCs", "24 NDC DC"]
 ND_FILES = [("ndc_all", "NDCs - All Products file"), ("dc_all", "DCs - All Products file"),
             ("ndc_24", "NDCs - 24 Speed Post file"), ("dc_24", "DCs - 24 Speed Post file")]
 ND_BENCH = {"DCs": ("85", "12"), "NDCs": ("90", "5"), "24 DCs": ("", ""), "24 NDCs": ("", ""), "24 NDC DC": ("", "")}
-ND_SORTS = ["As in the file", "D+0 Delivered % (best first)", "Redirection + Return % (best first)"]
+ND_SORTS = ["Delivery % (best first)", "Return % (lowest first)", "Redirection % (lowest first)",
+            "Return + Redirection % (lowest first)"]
+ND_SORT_DEFAULTS = {"NDCs": ND_SORTS[3], "DCs": ND_SORTS[3], "24": ND_SORTS[0]}
 ND_TEXT_DEFAULTS = {"ndc": (95.0, 85.0, 5.0, 5.0), "dc": (95.0, 85.0, 5.0, 15.0), "24": (85.0, 85.0, 5.0, 10.0)}
 # metric = (heading, function of counts c = [received, invoiced, delivered, redirected, returned], format, good direction)
 ND_BRIEF = [("Invoiced", lambda c: c[1], "#,##0", 0),
@@ -2049,7 +2052,8 @@ ND_DETAILED = [("Received", lambda c: c[0], "#,##0", 0),
 ND_NAMES = ["S.No.", "Division", "Sub Division", "Name of the Office"]
 _ND_NDC, _ND_DC, _ND_MIX = (PatternFill("solid", fgColor=c) for c in ("FCE4D6", "DCE6F1", "E2EFDA"))
 ND_COLORS = {"NDCs": (None, _ND_NDC, _ND_NDC), "24 NDCs": (None, _ND_NDC, _ND_NDC),
-             "DCs": (None, _ND_DC, _ND_DC), "24 DCs": (None, _ND_DC, _ND_DC), "24 NDC DC": (None, _ND_MIX, _ND_MIX)}
+             "DCs": (None, _ND_DC, _ND_DC), "24 DCs": (None, _ND_DC, _ND_DC),
+             "NDC DC": (None, _ND_MIX, _ND_MIX), "24 NDC DC": (None, _ND_MIX, _ND_MIX)}
 
 
 def nd_read_period(st, f, tag):
@@ -2071,6 +2075,10 @@ def nd_read_period(st, f, tag):
             st.warning(f"{tag}: {fl.name} looks like an NDC file - did you put it in a DCs box?")
         aggs[prod] = hq_aggregate(rows, "Office")
     out = {p: aggs[p] for p in ("NDCs", "DCs", "24 NDCs", "24 DCs") if p in aggs}
+    if "NDCs" in aggs and "DCs" in aggs:
+        out["NDC DC"] = hq_add([aggs["DCs"], aggs["NDCs"]])
+    elif "NDCs" in aggs or "DCs" in aggs:
+        st.warning(f"{tag}: the 'NDC DC' consolidated sheet needs both All Products files (NDCs and DCs) - skipped.")
     if "24 NDCs" in aggs and "24 DCs" in aggs:
         out["24 NDC DC"] = hq_add([aggs["24 DCs"], aggs["24 NDCs"]])
     elif "24 NDCs" in aggs or "24 DCs" in aggs:
@@ -2092,9 +2100,13 @@ def nd_items(d1, d2=None, sort=ND_SORTS[0]):
         par = src[1]                                                   # [division, sub division]
         items.append((src[0], par[1] if len(par) > 1 else "", par[0] if par else "", c1, c2))
     last = lambda t: t[4] if t[4] is not None else t[3]
-    if sort == ND_SORTS[1]:
+    if sort == ND_SORTS[0]:
         items.sort(key=lambda t: sd(last(t)[2], last(t)[1]), reverse=True)
+    elif sort == ND_SORTS[1]:
+        items.sort(key=lambda t: sd(last(t)[4], last(t)[1]))
     elif sort == ND_SORTS[2]:
+        items.sort(key=lambda t: sd(last(t)[3], last(t)[1]))
+    elif sort == ND_SORTS[3]:
         items.sort(key=lambda t: sd(last(t)[3] + last(t)[4], last(t)[1]))
     return items
 
@@ -2145,13 +2157,18 @@ def nd_workbook(A, D, detailed, sort=ND_SORTS[0]):
     previews, notes = {}, []
     txt = lambda t: range_text(t[0], t[1])
     have = [k for k in (1, 2, 3) if A.get(k)]
+    sort_map = sort if isinstance(sort, dict) else {}
+    def sort_for(prod):
+        if prod in ("NDCs", "DCs"):
+            return sort_map.get(prod, ND_SORT_DEFAULTS[prod])
+        return sort_map.get("24", ND_SORT_DEFAULTS["24"])
 
     def add_single(pd_, rng, prefix):
         for prod in ND_PRODUCTS:
             if prod in pd_:
                 ws = wb.create_sheet(f"{prefix}{prod}")
                 title = f"{ND_CORE[prod]} -{rng}"
-                heads, table, fm = nd_single_sheet(ws, title, nd_items(pd_[prod], None, sort), metrics, prod)
+                heads, table, fm = nd_single_sheet(ws, title, nd_items(pd_[prod], None, sort_for(prod)), metrics, prod)
                 previews[ws.title] = (title, pd.DataFrame(table, columns=heads), fm)
 
     def add_cmp(early, late, labels, rngs, prefix):
@@ -2160,7 +2177,8 @@ def nd_workbook(A, D, detailed, sort=ND_SORTS[0]):
                 ws = wb.create_sheet(f"{prefix}{prod}")
                 title = f"{ND_CORE[prod]} -{labels[0]} {rngs[0]} vs {labels[1]} {rngs[1]}"
                 tops = (f"{labels[0]} : {rngs[0]}", f"{labels[1]} : {rngs[1]}", f"{labels[0]} Vs {labels[1]}")
-                heads, table, fm = nd_cmp_sheet(ws, title, tops, nd_items(early[prod], late[prod], sort), metrics, prod)
+                heads, table, fm = nd_cmp_sheet(ws, title, tops,
+                                                nd_items(early[prod], late[prod], sort_for(prod)), metrics, prod)
                 cols = (ND_NAMES + [f"{labels[0]} - {h}" for h in [m[0] for m in metrics]]
                         + [f"{labels[1]} - {h}" for h in [m[0] for m in metrics]]
                         + [f"{h} Comparison" for h in [m[0] for m in metrics]])
@@ -3360,7 +3378,15 @@ def page_nd(st):
     sb.caption("A period with the same From and To date is shown as that single date.")
     sb.divider()
     sb.header("Report Options")
-    sort = sb.selectbox("Sort rows", ND_SORTS, key="nd_sort")
+    sb.caption("Choose an independent row-sorting method for each report group.")
+    sort = {
+        "NDCs": sb.selectbox("NDCs sorting", ND_SORTS, index=ND_SORTS.index(ND_SORT_DEFAULTS["NDCs"]),
+                             key="nd_sort_ndcs"),
+        "DCs": sb.selectbox("DCs sorting", ND_SORTS, index=ND_SORTS.index(ND_SORT_DEFAULTS["DCs"]),
+                             key="nd_sort_dcs"),
+        "24": sb.selectbox("24 NDCs / DCs sorting", ND_SORTS, index=ND_SORTS.index(ND_SORT_DEFAULTS["24"]),
+                            key="nd_sort_24")
+    }
     tx = sb.expander("Text options")
     opts = {}
     for kind, head in (("ndc", "NDCs"), ("dc", "DCs"), ("24", "24 Speed Post (NDCs/DCs)")):
@@ -3384,8 +3410,9 @@ def page_nd(st):
              3: nd_uploaders(sb, "nd3", "Period 3 files (optional)")}
 
     st.title("NDC / DC D+0 Reports")
-    st.info("Upload the raw files of **Period 1** to get the Brief and the Detailed Excel (sheets NDCs, DCs, 24 NDCs, "
-            "24 DCs, 24 NDC DC), the three texts and, with two periods, the comparison slides. Add **Period 2** "
+    st.info("Upload the raw files of **Period 1** to get the Brief and Detailed Excel (sheets NDCs, DCs, NDC DC "
+            "combined All Products, 24 NDCs, 24 DCs, and 24 NDC DC combined 24 Speed Post), the three texts and, "
+            "with two periods, comparison slides. Add **Period 2** "
             "and it is compared with Period 1. Add **Period 3** as well and Period 2 + Period 3 are added together "
             "and compared with Period 1. A period with one date only is for that date.")
     try:
