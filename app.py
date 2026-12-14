@@ -3657,6 +3657,432 @@ def page_compare(st):
             df_show(tab, df.style.format(fmt))
 
 
+
+# ---------- Reasons for Return Consolidation ----------
+RRC_I_HEAD = [
+    "Date", "Office / Unit", "Name of identified office", "Articles received",
+    "Articles delivered", "Articles returned", "Return %", "Major reason for returns",
+    "Lapses noticed (Yes/ No)", "Corrective action taken"
+]
+RRC_II_HEAD = [
+    "Date", "Office / Unit", "Name of bulk customer", "Customer ID / Account No.",
+    "Articles received", "Articles delivered", "Articles returned", "Return %",
+    "Major reasons for returns", "Action taken / Remarks"
+]
+RRC_III_HEAD = [
+    "Date", "Office / Unit", "Article Number", "Name of customer / Addressee",
+    "Mobile Number", "Reason for return as per system", "Whether contacted (Yes/No)",
+    "Customer's feedback / Actual reason for non-delivery",
+    "Action taken / Further follow-up required"
+]
+
+
+def rrc_clean(v):
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        return " ".join(v.split())
+    return v
+
+
+def rrc_norm(v):
+    return re.sub(r"[^a-z0-9]+", "", str(v or "").lower())
+
+
+def rrc_date(sheet_name, rows):
+    m = re.search(r"(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{4})", str(sheet_name))
+    if not m:
+        for row in rows[:5]:
+            for v in row:
+                m = re.search(r"(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{4})", str(v or ""))
+                if m:
+                    break
+            if m:
+                break
+    if m:
+        try:
+            return datetime.date(int(m.group(3)), int(m.group(2)), int(m.group(1))).strftime("%d.%m.%Y")
+        except ValueError:
+            pass
+    return str(sheet_name)
+
+
+def rrc_section_number(row):
+    text = " ".join(str(v) for v in row if v is not None).lower()
+    m = re.search(r"annexure\s*[-–]?\s*(iii|ii|i|3|2|1)\b", text)
+    if not m:
+        return None
+    return {"i": 1, "1": 1, "ii": 2, "2": 2, "iii": 3, "3": 3}[m.group(1)]
+
+
+def rrc_header_kind(row):
+    cells = [rrc_norm(v) for v in row]
+    joined = "|".join(cells)
+    if "nameofidentifiedoffice" in joined and "articlesreceived" in joined:
+        return 1
+    if "nameofbulkcustomer" in joined and "articlesreceived" in joined:
+        return 2
+    if "articlenumber" in joined and ("reasonforreturnasper system".replace(" ", "") in joined or "whethercontacted" in joined):
+        return 3
+    return None
+
+
+def rrc_find_col(headers, *needles, default=None):
+    for i, h in enumerate(headers):
+        nh = rrc_norm(h)
+        if all(n in nh for n in needles):
+            return i
+    return default
+
+
+def rrc_find_exact(headers, expected, default=None):
+    expected = {rrc_norm(x) for x in expected}
+    for i, h in enumerate(headers):
+        if rrc_norm(h) in expected:
+            return i
+    return default
+
+
+def rrc_val(row, idx):
+    return row[idx] if idx is not None and idx < len(row) else None
+
+
+def rrc_parse_file(file_name, file_bytes):
+    """Read every date-named sheet and extract Annexures I, II and III."""
+    bio = io.BytesIO(file_bytes)
+    wb_values = load_workbook(bio, data_only=True, read_only=False)
+    wb_formulas = load_workbook(io.BytesIO(file_bytes), data_only=False, read_only=False)
+    out = {1: [], 2: [], 3: []}
+    notes = []
+    for ws in wb_values.worksheets:
+        if ws.sheet_state != "visible":
+            continue
+        rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        date_text = rrc_date(ws.title, rows)
+        formula_ws = wb_formulas[ws.title]
+        sheet_starts = {1: len(out[1]), 2: len(out[2]), 3: len(out[3])}
+        sections = []
+        for ri, row in enumerate(rows):
+            sec = rrc_section_number(row)
+            if sec:
+                sections.append((ri, sec))
+        # Also support files where the annexure title is absent but the header row is present.
+        for ri, row in enumerate(rows):
+            kind = rrc_header_kind(row)
+            if kind and not any(s == kind and start < ri for start, s in sections):
+                sections.append((ri - 1, kind))
+        sections.sort()
+        for pos, (start, kind) in enumerate(sections):
+            # Locate the actual header row after the annexure label.
+            header_ri = None
+            for j in range(max(0, start), min(len(rows), start + 5)):
+                if rrc_header_kind(rows[j]) == kind:
+                    header_ri = j
+                    break
+            if header_ri is None:
+                continue
+            headers = rows[header_ri]
+            next_start = sections[pos + 1][0] if pos + 1 < len(sections) else len(rows)
+            for ri in range(header_ri + 1, next_start):
+                row = rows[ri]
+                if not any(v is not None and str(v).strip() for v in row):
+                    continue
+                # Ignore spacer / serial-only rows.
+                if kind == 1:
+                    office_idx = rrc_find_col(headers, "name", "identified", "office", default=1)
+                    office_name = rrc_val(row, office_idx)
+                    if not office_name:
+                        continue
+                    recv_i = rrc_find_col(headers, "articles", "received", default=2)
+                    del_i = rrc_find_col(headers, "articles", "delivered", default=3)
+                    ret_i = rrc_find_col(headers, "articles", "returned", default=4)
+                    pct_i = rrc_find_exact(headers, ["Return %", "Return percentage"], default=5)
+                    reason_i = rrc_find_col(headers, "major", "reason", default=6)
+                    lapse_i = rrc_find_col(headers, "lapses", default=7)
+                    action_i = rrc_find_col(headers, "corrective", default=8)
+                    recv, delivered = rrc_val(row, recv_i), rrc_val(row, del_i)
+                    returned, pct = rrc_val(row, ret_i), rrc_val(row, pct_i)
+                    # Formula cells without cached values are reconstructed from the counts.
+                    recv_n, del_n = to_num(recv), to_num(delivered)
+                    ret_n = to_num(returned)
+                    if returned is None and recv is not None and delivered is not None:
+                        ret_n = max(0, recv_n - del_n)
+                        returned = ret_n
+                    if delivered is None and recv is not None and returned is not None:
+                        del_n = max(0, recv_n - ret_n)
+                        delivered = del_n
+                    if pct is None and recv_n:
+                        pct = ret_n * 100 / recv_n
+                    out[1].append([
+                        date_text, str(file_name).rsplit(".", 1)[0], rrc_clean(office_name),
+                        recv_n, del_n, ret_n, to_num(pct),
+                        rrc_clean(rrc_val(row, reason_i)), rrc_clean(rrc_val(row, lapse_i)),
+                        rrc_clean(rrc_val(row, action_i))
+                    ])
+                elif kind == 2:
+                    name_i = rrc_find_col(headers, "name", "bulk", "customer", default=1)
+                    name = rrc_val(row, name_i)
+                    if not name:
+                        continue
+                    id_i = rrc_find_col(headers, "customer", "id", default=2)
+                    recv_i = rrc_find_col(headers, "articles", "received", default=3)
+                    del_i = rrc_find_col(headers, "articles", "delivered", default=4)
+                    ret_i = rrc_find_col(headers, "articles", "returned", default=5)
+                    pct_i = rrc_find_exact(headers, ["Return %", "Return percentage"], default=6)
+                    reason_i = rrc_find_col(headers, "major", "reason", default=7)
+                    action_i = rrc_find_col(headers, "action", default=8)
+                    recv, delivered = rrc_val(row, recv_i), rrc_val(row, del_i)
+                    returned, pct = rrc_val(row, ret_i), rrc_val(row, pct_i)
+                    recv_n, del_n = to_num(recv), to_num(delivered)
+                    ret_n = to_num(returned)
+                    if returned is None and recv is not None and delivered is not None:
+                        ret_n = max(0, recv_n - del_n)
+                    if delivered is None and recv is not None and returned is not None:
+                        del_n = max(0, recv_n - ret_n)
+                    if pct is None and recv_n:
+                        pct = ret_n * 100 / recv_n
+                    out[2].append([
+                        date_text, str(file_name).rsplit(".", 1)[0], rrc_clean(name),
+                        rrc_clean(rrc_val(row, id_i)), recv_n, del_n, ret_n, to_num(pct),
+                        rrc_clean(rrc_val(row, reason_i)), rrc_clean(rrc_val(row, action_i))
+                    ])
+                else:
+                    article_i = rrc_find_col(headers, "article", "number", default=1)
+                    article = rrc_val(row, article_i)
+                    if not article:
+                        continue
+                    name_i = rrc_find_col(headers, "name", "customer", default=2)
+                    mobile_i = rrc_find_col(headers, "mobile", default=3)
+                    sys_i = rrc_find_col(headers, "reason", "return", default=4)
+                    contact_i = rrc_find_col(headers, "contacted", default=5)
+                    feedback_i = rrc_find_col(headers, "feedback", default=6)
+                    action_i = rrc_find_col(headers, "action", default=7)
+                    out[3].append([
+                        date_text, str(file_name).rsplit(".", 1)[0], str(article).strip(),
+                        rrc_clean(rrc_val(row, name_i)), rrc_clean(rrc_val(row, mobile_i)),
+                        rrc_clean(rrc_val(row, sys_i)), rrc_clean(rrc_val(row, contact_i)),
+                        rrc_clean(rrc_val(row, feedback_i)), rrc_clean(rrc_val(row, action_i))
+                    ])
+        identified = []
+        for item in out[1][sheet_starts[1]:]:
+            office = str(item[2]).strip()
+            if office and office not in identified:
+                identified.append(office)
+        office_label = identified[0] if len(identified) == 1 else str(file_name).rsplit(".", 1)[0]
+        for k in (1, 2, 3):
+            for item in out[k][sheet_starts[k]:]:
+                item[1] = office_label
+        if date_text == str(ws.title) and not re.search(r"\d{1,2}[.\-/]\d{1,2}[.\-/]\d{4}", str(ws.title)):
+            notes.append(f"{file_name} / {ws.title}: date could not be identified; sheet name used.")
+    wb_values.close()
+    wb_formulas.close()
+    if not any(out.values()):
+        raise ValueError(f"{file_name}: no Annexure I, II or III tables were recognized.")
+    return out, notes
+
+
+def rrc_style_sheet(ws, title, headers, data, widths=None, percent_cols=()):
+    ws.sheet_view.showGridLines = False
+    ncols = len(headers)
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
+    c = ws.cell(1, 1, title)
+    c.font = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
+    c.fill = PatternFill("solid", fgColor="1F4E78")
+    c.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 26
+    for j, h in enumerate(headers, 1):
+        c = ws.cell(2, j, h)
+        c.font = Font(name="Calibri", bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="4472C4")
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        c.border = BOX
+    for ri, row in enumerate(data, 3):
+        for ci, value in enumerate(row, 1):
+            c = ws.cell(ri, ci, value)
+            c.border = BOX
+            c.alignment = Alignment(vertical="top", wrap_text=True)
+            if ri % 2:
+                c.fill = PatternFill("solid", fgColor="EAF2F8")
+            if ci - 1 in percent_cols:
+                c.number_format = '0.00"%"'
+    ws.freeze_panes = "A3"
+    ws.auto_filter.ref = f"A2:{L(ncols)}{max(2, len(data)+2)}"
+    for i, h in enumerate(headers, 1):
+        ws.column_dimensions[L(i)].width = (widths or {}).get(i, min(max(len(str(h)) + 3, 15), 34))
+    ws.row_dimensions[2].height = 42
+
+
+def rrc_reason_summary(rows, column_index):
+    from collections import Counter
+    counts = Counter()
+    for row in rows:
+        val = str(row[column_index] or "").strip()
+        if not val:
+            val = "Not recorded"
+        counts[val] += 1
+    total = sum(counts.values())
+    return [[reason, count, (count / total * 100 if total else 0)] for reason, count in
+            sorted(counts.items(), key=lambda x: (-x[1], x[0].lower()))]
+
+
+def rrc_make_workbook(data_by_kind):
+    wb = Workbook()
+    wb.remove(wb.active)
+    all_i, all_ii, all_iii = (data_by_kind[k] for k in (1, 2, 3))
+    # Date-sort rows while retaining original detail order within each date.
+    def date_key(row):
+        try:
+            return datetime.datetime.strptime(str(row[0]), "%d.%m.%Y")
+        except Exception:
+            return datetime.datetime.max
+    all_i.sort(key=date_key)
+    all_ii.sort(key=date_key)
+    all_iii.sort(key=date_key)
+
+    rrc_style_sheet(wb.create_sheet("Annexure I Master"), "MASTER CONSOLIDATION - ANNEXURE I",
+                    RRC_I_HEAD, all_i, {1: 14, 2: 34, 3: 30, 4: 17, 5: 17, 6: 17, 7: 14, 8: 42, 9: 22, 10: 36}, (6,))
+    rrc_style_sheet(wb.create_sheet("Annexure II Master"), "MASTER CONSOLIDATION - ANNEXURE II",
+                    RRC_II_HEAD, all_ii, {1: 14, 2: 34, 3: 26, 4: 24, 5: 17, 6: 17, 7: 17, 8: 14, 9: 42, 10: 36}, (7,))
+    rrc_style_sheet(wb.create_sheet("Annexure III Master"), "MASTER CONSOLIDATION - ANNEXURE III",
+                    RRC_III_HEAD, all_iii, {1: 14, 2: 34, 3: 20, 4: 48, 5: 22, 6: 28, 7: 24, 8: 48, 9: 42})
+
+    # Combined master sheet, with all three annexures stacked just like the supplied sample.
+    ws = wb.create_sheet("Master data of all sheets")
+    ws.sheet_view.showGridLines = False
+    r = 1
+    for label, heads, rows in [
+        ("ANNEXURE I - OFFICE-WISE DAILY CONSOLIDATION", RRC_I_HEAD, all_i),
+        ("ANNEXURE II - BULK CUSTOMER CONSOLIDATION", RRC_II_HEAD, all_ii),
+        ("ANNEXURE III - ARTICLE-WISE RETURN DETAILS", RRC_III_HEAD, all_iii),
+    ]:
+        n = len(heads)
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=n)
+        c = ws.cell(r, 1, label)
+        c.font = Font(bold=True, color="FFFFFF", size=12)
+        c.fill = PatternFill("solid", fgColor="1F4E78")
+        c.alignment = Alignment(horizontal="center")
+        r += 1
+        for j, h in enumerate(heads, 1):
+            c = ws.cell(r, j, h)
+            c.font = Font(bold=True, color="FFFFFF")
+            c.fill = PatternFill("solid", fgColor="4472C4")
+            c.border = BOX
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        r += 1
+        for row in rows:
+            for j, v in enumerate(row, 1):
+                c = ws.cell(r, j, v)
+                c.border = BOX
+                c.alignment = Alignment(vertical="top", wrap_text=True)
+                if r % 2:
+                    c.fill = PatternFill("solid", fgColor="EAF2F8")
+            r += 1
+        r += 2
+    for j in range(1, max(len(RRC_I_HEAD), len(RRC_II_HEAD), len(RRC_III_HEAD)) + 1):
+        ws.column_dimensions[L(j)].width = 24 if j not in (1, 3, 4, 8, 9, 10) else 38
+    ws.freeze_panes = "A3"
+
+    # Summary: system reason and actual feedback are separately counted.
+    summary = wb.create_sheet("Return Reasons Summary")
+    summary.sheet_view.showGridLines = False
+    summary.merge_cells("A1:C1")
+    summary["A1"] = "REASONS FOR RETURN - CONSOLIDATED SUMMARY"
+    summary["A1"].font = Font(bold=True, size=14, color="FFFFFF")
+    summary["A1"].fill = PatternFill("solid", fgColor="1F4E78")
+    summary["A1"].alignment = Alignment(horizontal="center")
+    sections = [
+        ("Reason for return as per system", rrc_reason_summary(all_iii, 5)),
+        ("Customer feedback / actual reason for non-delivery", rrc_reason_summary(all_iii, 7)),
+    ]
+    rr = 3
+    for heading, rows in sections:
+        summary.merge_cells(start_row=rr, start_column=1, end_row=rr, end_column=3)
+        summary.cell(rr, 1, heading).font = Font(bold=True, color="FFFFFF")
+        summary.cell(rr, 1).fill = PatternFill("solid", fgColor="4472C4")
+        rr += 1
+        for j, h in enumerate(["Reason", "Article Count", "% of Articles"], 1):
+            c = summary.cell(rr, j, h)
+            c.font = Font(bold=True, color="FFFFFF")
+            c.fill = PatternFill("solid", fgColor="5B9BD5")
+            c.border = BOX
+        rr += 1
+        for row in rows:
+            for j, v in enumerate(row, 1):
+                c = summary.cell(rr, j, v)
+                c.border = BOX
+                if j == 3:
+                    c.number_format = '0.00"%"'
+            rr += 1
+        rr += 2
+    summary.column_dimensions["A"].width = 58
+    summary.column_dimensions["B"].width = 18
+    summary.column_dimensions["C"].width = 18
+    summary.freeze_panes = "A4"
+    return to_bytes(wb)
+
+
+def page_reasons_return(st):
+    st.title("Reasons for Return Consolidation")
+    st.info(
+        "Upload one or more office workbooks. Each workbook may contain multiple date-named sheets. "
+        "The app consolidates Annexures I, II and III across all uploaded offices and dates, while retaining "
+        "the source office and reporting date. A separate reasons summary is also included."
+    )
+    files = st.file_uploader(
+        "Upload office raw Excel workbooks (one or more)", type=["xlsx", "xlsm"],
+        accept_multiple_files=True, key="rrc_uploads"
+    )
+    if not files:
+        st.caption("Expected input: date-named sheets containing Annexure I (office-wise), Annexure II (bulk customers), and Annexure III (individual returned articles).")
+        return
+    combined = {1: [], 2: [], 3: []}
+    notes = []
+    failures = []
+    for f in files:
+        try:
+            extracted, file_notes = rrc_parse_file(f.name, f.getvalue())
+            for k in (1, 2, 3):
+                combined[k].extend(extracted[k])
+            notes.extend(file_notes)
+        except Exception as e:
+            failures.append(f"{f.name}: {e}")
+    for msg in failures:
+        st.error(msg)
+    for msg in notes:
+        st.warning(msg)
+    if not any(combined.values()):
+        st.warning("No usable Annexure I, II or III rows were found in the uploaded workbooks.")
+        return
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Annexure I rows", f"{len(combined[1]):,}")
+    c2.metric("Annexure II rows", f"{len(combined[2]):,}")
+    c3.metric("Annexure III articles", f"{len(combined[3]):,}")
+    try:
+        output = rrc_make_workbook(combined)
+    except Exception as e:
+        st.error(f"Could not create the consolidation workbook: {e}")
+        return
+    st.download_button(
+        "Download Reasons for Return Consolidation (Excel)", output,
+        "Reasons_for_Return_Consolidation.xlsx", XLSX, type="primary"
+    )
+    tabs = st.tabs(["Annexure I", "Annexure II", "Annexure III", "Reasons Summary"])
+    frames = [
+        (RRC_I_HEAD, combined[1]), (RRC_II_HEAD, combined[2]), (RRC_III_HEAD, combined[3])
+    ]
+    for tab, (heads, rows) in zip(tabs[:3], frames):
+        tab.dataframe(pd.DataFrame(rows, columns=heads), use_container_width=True, hide_index=True)
+    with tabs[3]:
+        sys_sum = pd.DataFrame(rrc_reason_summary(combined[3], 5),
+                               columns=["Reason for return as per system", "Article Count", "% of Articles"])
+        fb_sum = pd.DataFrame(rrc_reason_summary(combined[3], 7),
+                              columns=["Actual reason / customer feedback", "Article Count", "% of Articles"])
+        st.markdown("**Reason for return as per system**")
+        st.dataframe(sys_sum, use_container_width=True, hide_index=True)
+        st.markdown("**Customer feedback / actual reason for non-delivery**")
+        st.dataframe(fb_sum, use_container_width=True, hide_index=True)
+
+
 def main():
     import streamlit as st
     st.set_page_config(page_title="D+0 Analytics", layout="wide")
@@ -3667,7 +4093,8 @@ def main():
              "DCs Redirection Comparison": page_day, "Compare Two Periods": page_compare,
              "Text for DC/NDC/24 Reports": page_text, "DSS App report": page_dss,
              "COD Collection Report": page_cod,
-             "24/48 Reports": page_2448}
+             "24/48 Reports": page_2448,
+             "Reasons for Return Consolidation": page_reasons_return}
     pages[st.sidebar.radio("Select", list(pages))](st)
 
 
