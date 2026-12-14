@@ -3881,7 +3881,26 @@ def rrc_parse_file(file_name, file_bytes):
     return out, notes
 
 
-def rrc_style_sheet(ws, title, headers, data, widths=None, percent_cols=()):
+def rrc_total_row(kind, data, headers):
+    """Build a bold total row for each annexure without summing percentages."""
+    total = [""] * len(headers)
+    if kind == 1:
+        total[2] = "TOTAL"
+        for idx in (3, 4, 5):
+            total[idx] = sum(to_num(row[idx]) for row in data)
+        total[6] = (total[5] * 100 / total[3]) if total[3] else 0
+    elif kind == 2:
+        total[2] = "TOTAL"
+        for idx in (4, 5, 6):
+            total[idx] = sum(to_num(row[idx]) for row in data)
+        total[7] = (total[6] * 100 / total[4]) if total[4] else 0
+    else:
+        total[0] = "TOTAL ARTICLES"
+        total[2] = len(data)
+    return total
+
+
+def rrc_style_sheet(ws, title, headers, data, widths=None, percent_cols=(), total_kind=None):
     ws.sheet_view.showGridLines = False
     ncols = len(headers)
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
@@ -3903,6 +3922,17 @@ def rrc_style_sheet(ws, title, headers, data, widths=None, percent_cols=()):
             c.alignment = Alignment(vertical="top", wrap_text=True)
             if ri % 2:
                 c.fill = PatternFill("solid", fgColor="EAF2F8")
+            if ci - 1 in percent_cols:
+                c.number_format = '0.00"%"'
+    if total_kind is not None:
+        total = rrc_total_row(total_kind, data, headers)
+        total_ri = len(data) + 3
+        for ci, value in enumerate(total, 1):
+            c = ws.cell(total_ri, ci, value)
+            c.font = Font(name="Calibri", bold=True)
+            c.fill = PatternFill("solid", fgColor="D9EAF7")
+            c.border = BOX
+            c.alignment = Alignment(vertical="center", wrap_text=True)
             if ci - 1 in percent_cols:
                 c.number_format = '0.00"%"'
     ws.freeze_panes = "A3"
@@ -3940,11 +3970,11 @@ def rrc_make_workbook(data_by_kind):
     all_iii.sort(key=date_key)
 
     rrc_style_sheet(wb.create_sheet("Annexure I Master"), "MASTER CONSOLIDATION - ANNEXURE I",
-                    RRC_I_HEAD, all_i, {1: 14, 2: 34, 3: 30, 4: 17, 5: 17, 6: 17, 7: 14, 8: 42, 9: 22, 10: 36}, (6,))
+                    RRC_I_HEAD, all_i, {1: 14, 2: 34, 3: 30, 4: 17, 5: 17, 6: 17, 7: 14, 8: 42, 9: 22, 10: 36}, (6,), 1)
     rrc_style_sheet(wb.create_sheet("Annexure II Master"), "MASTER CONSOLIDATION - ANNEXURE II",
-                    RRC_II_HEAD, all_ii, {1: 14, 2: 34, 3: 26, 4: 24, 5: 17, 6: 17, 7: 17, 8: 14, 9: 42, 10: 36}, (7,))
+                    RRC_II_HEAD, all_ii, {1: 14, 2: 34, 3: 26, 4: 24, 5: 17, 6: 17, 7: 17, 8: 14, 9: 42, 10: 36}, (7,), 2)
     rrc_style_sheet(wb.create_sheet("Annexure III Master"), "MASTER CONSOLIDATION - ANNEXURE III",
-                    RRC_III_HEAD, all_iii, {1: 14, 2: 34, 3: 20, 4: 48, 5: 22, 6: 28, 7: 24, 8: 48, 9: 42})
+                    RRC_III_HEAD, all_iii, {1: 14, 2: 34, 3: 20, 4: 48, 5: 22, 6: 28, 7: 24, 8: 48, 9: 42}, total_kind=3)
 
     # Combined master sheet, with all three annexures stacked just like the supplied sample.
     ws = wb.create_sheet("Master data of all sheets")
@@ -3977,7 +4007,14 @@ def rrc_make_workbook(data_by_kind):
                 if r % 2:
                     c.fill = PatternFill("solid", fgColor="EAF2F8")
             r += 1
-        r += 2
+        kind = 1 if heads is RRC_I_HEAD else (2 if heads is RRC_II_HEAD else 3)
+        total = rrc_total_row(kind, rows, heads)
+        for j, v in enumerate(total, 1):
+            c = ws.cell(r, j, v)
+            c.font = Font(bold=True)
+            c.fill = PatternFill("solid", fgColor="D9EAF7")
+            c.border = BOX
+        r += 3
     for j in range(1, max(len(RRC_I_HEAD), len(RRC_II_HEAD), len(RRC_III_HEAD)) + 1):
         ws.column_dimensions[L(j)].width = 24 if j not in (1, 3, 4, 8, 9, 10) else 38
     ws.freeze_panes = "A3"
@@ -4013,6 +4050,14 @@ def rrc_make_workbook(data_by_kind):
                 if j == 3:
                     c.number_format = '0.00"%"'
             rr += 1
+        total_count = sum(row[1] for row in rows)
+        for j, v in enumerate(["TOTAL ARTICLES", total_count, 100 if total_count else 0], 1):
+            c = summary.cell(rr, j, v)
+            c.font = Font(bold=True)
+            c.fill = PatternFill("solid", fgColor="D9EAF7")
+            c.border = BOX
+            if j == 3:
+                c.number_format = '0.00"%"'
         rr += 2
     summary.column_dimensions["A"].width = 58
     summary.column_dimensions["B"].width = 18
@@ -4068,10 +4113,12 @@ def page_reasons_return(st):
     )
     tabs = st.tabs(["Annexure I", "Annexure II", "Annexure III", "Reasons Summary"])
     frames = [
-        (RRC_I_HEAD, combined[1]), (RRC_II_HEAD, combined[2]), (RRC_III_HEAD, combined[3])
+        (RRC_I_HEAD, combined[1], 1), (RRC_II_HEAD, combined[2], 2),
+        (RRC_III_HEAD, combined[3], 3)
     ]
-    for tab, (heads, rows) in zip(tabs[:3], frames):
-        tab.dataframe(pd.DataFrame(rows, columns=heads), use_container_width=True, hide_index=True)
+    for tab, (heads, rows, kind) in zip(tabs[:3], frames):
+        preview_rows = list(rows) + [rrc_total_row(kind, rows, heads)]
+        tab.dataframe(pd.DataFrame(preview_rows, columns=heads), use_container_width=True, hide_index=True)
     with tabs[3]:
         sys_sum = pd.DataFrame(rrc_reason_summary(combined[3], 5),
                                columns=["Reason for return as per system", "Article Count", "% of Articles"])
