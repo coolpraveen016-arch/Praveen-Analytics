@@ -2028,7 +2028,7 @@ ND_FILES = [("ndc_all", "NDCs - All Products file"), ("dc_all", "DCs - All Produ
             ("ndc_24", "NDCs - 24 Speed Post file"), ("dc_24", "DCs - 24 Speed Post file")]
 ND_BENCH = {"DCs": ("85", "12"), "NDCs": ("90", "5"), "24 DCs": ("", ""), "24 NDCs": ("", ""), "24 NDC DC": ("", "")}
 ND_SORTS = ["Delivery % (best first)", "Return % (lowest first)", "Redirection % (lowest first)",
-            "Return + Redirection % (lowest first)"]
+            "Return + Redirection % (lowest first)", "Office Name (A to Z)"]
 ND_SORT_DEFAULTS = {"NDCs": ND_SORTS[3], "DCs": ND_SORTS[3], "NDC DC": ND_SORTS[3], "24": ND_SORTS[0]}
 ND_TEXT_DEFAULTS = {"ndc": (95.0, 85.0, 5.0, 5.0), "dc": (95.0, 85.0, 5.0, 15.0), "24": (85.0, 85.0, 5.0, 10.0)}
 # metric = (heading, function of counts c = [received, invoiced, delivered, redirected, returned], format, good direction)
@@ -2187,6 +2187,8 @@ def nd_items(d1, d2=None, sort=ND_SORTS[0]):
         items.sort(key=lambda t: sd(last(t)[3], last(t)[1]))
     elif sort == ND_SORTS[3]:
         items.sort(key=lambda t: sd(last(t)[3] + last(t)[4], last(t)[1]))
+    elif sort == ND_SORTS[4]:
+        items.sort(key=lambda t: str(t[0]).strip().casefold())
     return items
 
 
