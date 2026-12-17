@@ -4416,27 +4416,158 @@ def r24_make_workbook(frame):
     return to_bytes(wb), summaries
 
 
+
+
+# --- 24 SHIPROCKET customer report (separate from the all-customer 24 report) ---
+R24_SHIPROCKET_DEFAULT_DIVISION = {
+    "DC Patancheru": "Sangareddy Division",
+    "Lingampally DC": "Sangareddy Division",
+    "IDC Kandlakoya": "Sangareddy Division",
+    "NDC Chitrapuri Colony": "Hyderabad City Division",
+    "Banjara Hills DC": "Hyderabad City Division",
+    "Humayunnagar DC": "Hyderabad City Division",
+    "Kothaguda DC": "Hyderabad City Division",
+    "Sanathnagar IE DC": "Hyderabad City Division",
+    "NDC Barkatpura": "Hyderabad South East Division",
+    "NDC Kanchanbagh": "Hyderabad South East Division",
+    "NDC Rajendranagar": "Hyderabad South East Division",
+    "Vanasthalipuram IDC": "Hyderabad South East Division",
+    "IDC Charminar": "Hyderabad South East Division",
+    "NDC Ibrahim Bagh Lines": "Hyderabad South East Division",
+    "Hyderabad GPO IDC": "Hyderabad GPO",
+    "IDC Kukatpally": "Secunderabad Division",
+    "Musheerabad IDC": "Secunderabad Division",
+    "SECUNDERABAD IDC": "Secunderabad Division",
+    "NDC Trimulgherry": "Secunderabad Division",
+    "NDC ECIL": "Secunderabad Division",
+    "IDC HAL": "Secunderabad Division",
+    "IDC IDA Jeedimetla": "Secunderabad Division",
+    "DC Uppal": "Secunderabad Division",
+    "DC Shamirpet": "Secunderabad Division",
+}
+R24_SHIPROCKET_DIVISION_ORDER = [
+    "Sangareddy Division", "Hyderabad City Division", "Secunderabad Division",
+    "Hyderabad South East Division", "Hyderabad GPO"
+]
+
+
+def r24_shiprocket_prepare(raw_frame):
+    required = ["customer_name", "article_type", "delivery_circle", "delivery_office_name",
+                "delivered_within_SLA", "booking_date", "assured_delivery_date"]
+    missing = [c for c in required if c not in raw_frame.columns]
+    if missing:
+        raise ValueError("Missing columns required for the Shiprocket report: " + ", ".join(missing))
+    f = raw_frame.copy()
+    f["customer_name"] = f["customer_name"].fillna("").astype(str).str.strip().str.upper()
+    f = f[f["customer_name"].eq("SHIPROCKET LIMITED")].copy()
+    f = f[f["article_type"].astype(str).str.strip().isin(
+        ["24_SPP_PARSPL", "24_SPEEDPOST_DOC", "24_SPEEDPOST_PARCEL"]
+    )].copy()
+    if f.empty:
+        raise ValueError("No 24-hour records for customer SHIPROCKET LIMITED were found.")
+    f["delivery_circle"] = f["delivery_circle"].fillna("Unknown Circle").astype(str).str.strip()
+    f["delivery_office_name"] = f["delivery_office_name"].fillna("Unknown Office").astype(str).str.strip()
+    f["Booking Date"] = pd.to_datetime(f["booking_date"], errors="coerce").dt.strftime("%d.%m.%Y")
+    f["Assured Date"] = pd.to_datetime(f["assured_delivery_date"], errors="coerce").dt.strftime("%d.%m.%Y")
+    f["delivered_within_SLA"] = f["delivered_within_SLA"].fillna("").astype(str).str.strip().str.upper()
+    return f
+
+
+def r24_shiprocket_build_workbook(frame, division_mapping, circle):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    f = frame[frame["delivery_circle"].eq(circle)].copy()
+    if f.empty:
+        raise ValueError(f"No SHIPROCKET LIMITED 24-hour articles found for {circle}.")
+    f["Division"] = f["delivery_office_name"].map(division_mapping).fillna("Unmapped / Other")
+    # Delivery success is taken from the source export's delivered_within_SLA = Y flag.
+    f["Successful"] = f["delivered_within_SLA"].eq("Y")
+    group_cols = ["Division"]
+    stats = f.groupby(group_cols, dropna=False).agg(
+        received=("Successful", "size"),
+        delivered=("Successful", "sum")
+    ).reset_index()
+    stats["success_pct"] = stats.apply(lambda r: r["delivered"] / r["received"] if r["received"] else 0, axis=1)
+    order = {name: i for i, name in enumerate(R24_SHIPROCKET_DIVISION_ORDER)}
+    stats["_order"] = stats["Division"].map(order).fillna(999)
+    stats = stats.sort_values(["_order", "Division"]).drop(columns="_order")
+    total_received = int(stats["received"].sum())
+    total_delivered = int(stats["delivered"].sum())
+    total_pct = total_delivered / total_received if total_received else 0
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "24 SHIPROCKET"
+    ws.sheet_view.showGridLines = False
+    ws.merge_cells("A1:E1")
+    dates = sorted(x for x in f["Booking Date"].dropna().unique())
+    date_label = dates[0] if len(dates) == 1 else (f"{dates[0]} to {dates[-1]}" if dates else "Date not available")
+    ws["A1"] = f"24 SHIPROCKET Division Wise Delivery Performance Dated {date_label}"
+    ws["A1"].font = Font(name="Times New Roman", size=14, bold=True)
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    for cell, value in zip(["A2", "B2", "C2", "D2", "E2"],
+                           ["#", "Division", "Articles Received", "Articles Delivered", "Successful Delivery %"]):
+        ws[cell] = value
+    for c in ws[2]:
+        c.font = Font(name="Times New Roman", size=12, bold=True)
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    row = 3
+    for idx, rec in enumerate(stats.itertuples(index=False), 1):
+        vals = [idx, rec.Division, int(rec.received), int(rec.delivered), float(rec.success_pct)]
+        for col, value in enumerate(vals, 1):
+            cell = ws.cell(row, col, value)
+            cell.font = Font(name="Times New Roman", size=12)
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        ws.cell(row, 5).number_format = "0.00%"
+        row += 1
+    for col, value in enumerate(["", "", total_received, total_delivered, total_pct], 1):
+        cell = ws.cell(row, col, value)
+        cell.font = Font(name="Times New Roman", size=12, bold=True)
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        if col == 5:
+            cell.number_format = "0.00%"
+    thin = Side(style="thin", color="000000")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    for rr in ws.iter_rows(min_row=1, max_row=row, min_col=1, max_col=5):
+        for cell in rr:
+            cell.border = border
+    for col, width in {"A": 7, "B": 36, "C": 22, "D": 22, "E": 24}.items():
+        ws.column_dimensions[col].width = width
+    ws.row_dimensions[1].height = 28
+    ws.row_dimensions[2].height = 32
+    ws.freeze_panes = "A3"
+    return to_bytes(wb), stats, (total_received, total_delivered, total_pct), date_label
+
+
 def page_24_circle_report(st):
     st.title("24 Reports")
     st.info(
-        "Upload the all-Circle ADD booking/delivery CSV. The app creates the same "
-        "24 SP DOC, 24 SP PARCEL and 24 SPP PARSPL performance statement as the sample, "
-        "with a separate worksheet for each delivery circle and date combination."
+        "Upload the all-Circle ADD booking/delivery CSV. The app creates the all-customer "
+        "24 SP DOC, 24 SP PARCEL and 24 SPP PARSPL report, and a separate 24 SHIPROCKET "
+        "division-wise report for SHIPROCKET LIMITED. Other reports are unchanged."
     )
     uploaded = st.file_uploader(
         "Upload ADD booking/delivery raw data (CSV)", type=["csv"], key="r24_add_csv"
     )
     if not uploaded:
         st.caption(
-            "The report uses delivery_circle, article_type, delivery_attempted and "
-            "delivery_remarks from the ADD export. 48-hour products are excluded from this 24 report."
+            "The all-customer report excludes 48-hour products. The SHIPROCKET report "
+            "filters customer_name = SHIPROCKET LIMITED and uses delivered_within_SLA = Y "
+            "as the successful-delivery flag."
         )
         return
     try:
+        raw_bytes = uploaded.getvalue()
+        try:
+            raw_frame = pd.read_csv(io.BytesIO(raw_bytes), low_memory=False)
+        except UnicodeDecodeError:
+            raw_frame = pd.read_csv(io.BytesIO(raw_bytes), encoding="latin1", low_memory=False)
         frame = r24_prepare_frame(uploaded)
     except Exception as exc:
         st.error(f"Could not read the ADD raw data: {exc}")
         return
+
+    st.subheader("All-customer 24-hour report")
     circles = sorted(frame["delivery_circle"].dropna().unique().tolist())
     c1, c2, c3 = st.columns(3)
     c1.metric("Delivery circles", f"{len(circles):,}")
@@ -4495,6 +4626,73 @@ def page_24_circle_report(st):
     reason_rows.append(subtotal_row)
     st.markdown("**Remarks for Non-Delivery Articles**")
     st.dataframe(pd.DataFrame(reason_rows), use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.subheader("24 SHIPROCKET — Division-wise Delivery Performance")
+    try:
+        ship = r24_shiprocket_prepare(raw_frame)
+    except Exception as exc:
+        st.warning(f"SHIPROCKET report unavailable: {exc}")
+        return
+    ship_circles = sorted(ship["delivery_circle"].dropna().unique().tolist())
+    default_circle = "Telangana Circle" if "Telangana Circle" in ship_circles else ship_circles[0]
+    ship_circle = st.selectbox(
+        "SHIPROCKET delivery circle", ship_circles,
+        index=ship_circles.index(default_circle), key="r24_ship_circle"
+    )
+    office_names = sorted(ship.loc[ship["delivery_circle"].eq(ship_circle), "delivery_office_name"].dropna().unique())
+    map_df = pd.DataFrame({
+        "Delivery Office": office_names,
+        "Division": [R24_SHIPROCKET_DEFAULT_DIVISION.get(x, "Unmapped / Other") for x in office_names]
+    })
+    st.caption("Check or edit the office-to-division assignments before downloading. Unmapped offices are retained under 'Unmapped / Other'.")
+    edited_map = st.data_editor(
+        map_df, use_container_width=True, hide_index=True, key=f"r24_ship_divmap_{ship_circle}"
+    )
+    division_mapping = dict(zip(edited_map["Delivery Office"].astype(str), edited_map["Division"].astype(str)))
+    try:
+        ship_xlsx, ship_stats, totals, date_label = r24_shiprocket_build_workbook(ship, division_mapping, ship_circle)
+    except Exception as exc:
+        st.error(f"Could not create the SHIPROCKET report: {exc}")
+        return
+    a, b, c = st.columns(3)
+    a.metric("SHIPROCKET articles received", f"{totals[0]:,}")
+    b.metric("Articles delivered within SLA", f"{totals[1]:,}")
+    c.metric("Successful delivery", f"{totals[2]:.2%}")
+    st.dataframe(
+        ship_stats[["Division", "received", "delivered", "success_pct"]].rename(columns={
+            "received": "Articles Received", "delivered": "Articles Delivered",
+            "success_pct": "Successful Delivery %"
+        }).style.format({"Successful Delivery %": "{:.2%}"}),
+        use_container_width=True, hide_index=True
+    )
+    st.download_button(
+        "Download 24 SHIPROCKET Division-wise Report (Excel)",
+        ship_xlsx, f"24_SHIPROCKET_Division_Wise_{ship_circle.replace(' ', '_')}.xlsx",
+        XLSX, type="primary", key="r24_ship_download"
+    )
+    target = 0.90
+    poor = ship_stats[ship_stats["success_pct"] < target]
+    text_lines = [
+        f"This is regarding the Delivery Performance Report 24 SHIPROCKET dated: {date_label}",
+        "",
+        f"1. Delivery Performance 24 SHIPROCKET - {ship_circle}:",
+        "* Successful Daily Target : 90%",
+        f"* Achieved Successful Delivery: {totals[2]:.2%}",
+        "",
+        "Poor Performing Division"
+    ]
+    if poor.empty:
+        text_lines.append("* Nil")
+    else:
+        for rec in poor.itertuples(index=False):
+            text_lines.append(f"* {rec.Division} : {rec.success_pct:.2%}")
+    st.download_button(
+        "Download 24 SHIPROCKET Text Report (.txt)",
+        "\n".join(text_lines).encode("utf-8"),
+        f"24_SHIPROCKET_Text_Report_{ship_circle.replace(' ', '_')}.txt",
+        "text/plain", key="r24_ship_text"
+    )
 
 
 def main():
