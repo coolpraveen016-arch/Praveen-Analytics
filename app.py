@@ -4130,6 +4130,373 @@ def page_reasons_return(st):
         st.dataframe(fb_sum, use_container_width=True, hide_index=True)
 
 
+
+# ---------- 10) Circle-wise 24 SP / SPP / SPP PARSPL performance report ----------
+R24_PRODUCTS = [
+    ("24_SPEEDPOST_DOC", "24_SP_DOC"),
+    ("24_SPEEDPOST_PARCEL", "24_SP_PARCEL"),
+    ("24_SPP_PARSPL", "24_SPP_PARSPL"),
+]
+R24_REASON_ORDER = [
+    "Addressee Absent",
+    "Addressee Left without instructions",
+    "Door locked",
+    "Insufficient Address",
+    "Missent/Redirection",
+    "No such person in the Address",
+    "Refused/Unclaimed",
+    "Recalled",
+    "Not Attempted",
+]
+R24_REASON_MAP = {
+    "addressee absent": "Addressee Absent",
+    "addressee absent[for enquiry]": "Addressee Absent",
+    "addressee left without instructions": "Addressee Left without instructions",
+    "door locked": "Door locked",
+    "insufficient address": "Insufficient Address",
+    "missent": "Missent/Redirection",
+    "redirection": "Missent/Redirection",
+    "no such person in the address": "No such person in the Address",
+    "refused": "Refused/Unclaimed",
+    "unclaimed": "Refused/Unclaimed",
+    "recalled": "Recalled",
+    # The supplied circle statement groups these operational remarks under Door locked.
+    "intimation delivered": "Door locked",
+    "on addressee instructions": "Door locked",
+}
+
+
+def r24_date_label(value):
+    parsed = pd.to_datetime(value, errors="coerce")
+    return parsed.strftime("%d.%m.%Y") if not pd.isna(parsed) else "Date not available"
+
+
+def r24_prepare_frame(uploaded_file):
+    raw = uploaded_file.getvalue()
+    try:
+        frame = pd.read_csv(io.BytesIO(raw), low_memory=False)
+    except UnicodeDecodeError:
+        frame = pd.read_csv(io.BytesIO(raw), encoding="latin1", low_memory=False)
+    required = [
+        "article_type", "delivery_circle", "booking_date", "assured_delivery_date",
+        "delivery_attempted", "delivery_remarks"
+    ]
+    missing = [c for c in required if c not in frame.columns]
+    if missing:
+        raise ValueError("Missing required columns: " + ", ".join(missing))
+    frame = frame.copy()
+    frame["article_type"] = frame["article_type"].astype(str).str.strip()
+    frame["delivery_circle"] = frame["delivery_circle"].fillna("Unknown Circle").astype(str).str.strip()
+    frame["delivery_attempted"] = frame["delivery_attempted"].fillna("").astype(str).str.strip().str.upper()
+    frame["delivery_remarks"] = frame["delivery_remarks"].fillna("").astype(str).str.strip()
+    frame["Booking Date"] = pd.to_datetime(frame["booking_date"], errors="coerce").dt.strftime("%d.%m.%Y")
+    frame["Assured Delivery Date"] = pd.to_datetime(frame["assured_delivery_date"], errors="coerce").dt.strftime("%d.%m.%Y")
+    frame["Booking Date"] = frame["Booking Date"].fillna("Date not available")
+    frame["Assured Delivery Date"] = frame["Assured Delivery Date"].fillna("Date not available")
+    allowed = [p[0] for p in R24_PRODUCTS]
+    frame = frame[frame["article_type"].isin(allowed)].copy()
+    if frame.empty:
+        raise ValueError("No 24 SP DOC, 24 SP PARCEL or 24 SPP PARSPL records were found in this file.")
+    return frame
+
+
+def r24_product_stats(group):
+    total = len(group)
+    attempted = int((group["delivery_attempted"] == "Y").sum())
+    not_attempted = int((group["delivery_attempted"] != "Y").sum())
+    remark_present = group["delivery_remarks"].ne("")
+    delivered = int(((group["delivery_attempted"] == "Y") & (~remark_present)).sum())
+    not_delivered = total - delivered
+    return {
+        "total": total,
+        "attempted": attempted,
+        "not_attempted": not_attempted,
+        "delivered": delivered,
+        "not_delivered": not_delivered,
+        "remarks": remark_present,
+    }
+
+
+def r24_reason_counts(group):
+    counts = {}
+    for _, row in group.iterrows():
+        if row["delivery_attempted"] != "Y":
+            reason = "Not Attempted"
+        else:
+            raw_reason = str(row["delivery_remarks"]).strip()
+            if not raw_reason:
+                continue
+            key = re.sub(r"\s+", " ", raw_reason).strip().lower()
+            reason = R24_REASON_MAP.get(key, raw_reason.strip().title())
+        counts[reason] = counts.get(reason, 0) + 1
+    return counts
+
+
+def r24_circle_table(frame):
+    products = {}
+    reason_maps = {}
+    for raw_type, display in R24_PRODUCTS:
+        part = frame[frame["article_type"] == raw_type]
+        products[display] = r24_product_stats(part)
+        reason_maps[display] = r24_reason_counts(part)
+    reasons = list(R24_REASON_ORDER)
+    extras = sorted(
+        {reason for values in reason_maps.values() for reason in values if reason not in reasons},
+        key=str.lower
+    )
+    reasons += extras
+    return products, reason_maps, reasons
+
+
+def r24_build_sheet(wb, circle, booking_date, assured_date, frame):
+    products, reason_maps, reasons = r24_circle_table(frame)
+    ws = wb.create_sheet()
+    ws.sheet_view.showGridLines = False
+    ws.merge_cells("A1:G1")
+    ws["A1"] = (
+        f"24SPD/SPP/SPP SPL Delivery performance booking date {booking_date} "
+        f"with assured delivery on {assured_date} - {circle}"
+    )
+    ws["A1"].font = Font(name="Times New Roman", size=12, bold=True)
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ws["A1"].fill = PatternFill("solid", fgColor="F8CBAD")
+    ws.row_dimensions[1].height = 30
+
+    ws.merge_cells("A2:G2")
+    ws["A2"] = "Articles Received for Delivery"
+    ws["A2"].font = Font(name="Times New Roman", bold=True)
+    ws["A2"].alignment = Alignment(horizontal="center")
+    ws["A2"].fill = PatternFill("solid", fgColor="FCE4D6")
+
+    ws.merge_cells("A3:A4")
+    ws["A3"] = "Particulars"
+    ws["A3"].font = Font(name="Times New Roman", bold=True)
+    ws["A3"].alignment = Alignment(horizontal="center", vertical="center")
+    ws["A3"].fill = PatternFill("solid", fgColor="FCE4D6")
+    for pidx, (_, display) in enumerate(R24_PRODUCTS):
+        c1 = 2 + pidx * 2
+        ws.merge_cells(start_row=3, start_column=c1, end_row=3, end_column=c1 + 1)
+        ws.cell(3, c1, display)
+        ws.cell(3, c1).font = Font(name="Times New Roman", bold=True)
+        ws.cell(3, c1).alignment = Alignment(horizontal="center")
+        ws.cell(3, c1).fill = PatternFill("solid", fgColor="FCE4D6")
+        ws.cell(4, c1, "Articles")
+        ws.cell(4, c1 + 1, "Percentage")
+        for cc in (c1, c1 + 1):
+            ws.cell(4, cc).font = Font(name="Times New Roman", bold=True)
+            ws.cell(4, cc).alignment = Alignment(horizontal="center")
+            ws.cell(4, cc).fill = PatternFill("solid", fgColor="FCE4D6")
+
+    main_rows = [
+        ("Total Articles", "total"),
+        ("Delivery Attempted", "attempted"),
+        ("Delivery Not Attempted", "not_attempted"),
+        ("Delivered", "delivered"),
+        ("Not delivered", "not_delivered"),
+    ]
+    row_num = 5
+    for label, stat_key in main_rows:
+        ws.cell(row_num, 1, label)
+        if label in ("Delivery Attempted", "Delivered"):
+            ws.cell(row_num, 1).font = Font(name="Times New Roman", bold=True)
+        for pidx, (_, display) in enumerate(R24_PRODUCTS):
+            stats = products[display]
+            count = stats[stat_key]
+            total = stats["total"]
+            c1 = 2 + pidx * 2
+            ws.cell(row_num, c1, count)
+            ws.cell(row_num, c1 + 1, count / total if total else 0)
+            ws.cell(row_num, c1 + 1).number_format = "0.00%"
+        row_num += 1
+
+    row_num += 1
+    ws.merge_cells(start_row=row_num, start_column=1, end_row=row_num, end_column=7)
+    ws.cell(row_num, 1, "Remarks for Non-Delivery Articles")
+    ws.cell(row_num, 1).font = Font(name="Times New Roman", bold=True)
+    ws.cell(row_num, 1).alignment = Alignment(horizontal="center")
+    ws.cell(row_num, 1).fill = PatternFill("solid", fgColor="FCE4D6")
+    row_num += 1
+
+    for reason in reasons:
+        ws.cell(row_num, 1, reason)
+        for pidx, (_, display) in enumerate(R24_PRODUCTS):
+            count = reason_maps[display].get(reason, 0)
+            total = products[display]["total"]
+            c1 = 2 + pidx * 2
+            ws.cell(row_num, c1, count if count else None)
+            ws.cell(row_num, c1 + 1, count / total if total and count else (0 if total else None))
+            ws.cell(row_num, c1 + 1).number_format = "0.00%"
+        row_num += 1
+
+    ws.cell(row_num, 1, "Sub Total")
+    ws.cell(row_num, 1).font = Font(name="Times New Roman", bold=True)
+    for pidx, (_, display) in enumerate(R24_PRODUCTS):
+        stats = products[display]
+        c1 = 2 + pidx * 2
+        ws.cell(row_num, c1, stats["not_delivered"])
+        ws.cell(row_num, c1 + 1, stats["not_delivered"] / stats["total"] if stats["total"] else 0)
+        ws.cell(row_num, c1 + 1).number_format = "0.00%"
+
+    # Match the supplied statement's compact bordered table and peach headings.
+    last_row = row_num
+    for row in ws.iter_rows(min_row=1, max_row=last_row, min_col=1, max_col=7):
+        for cell in row:
+            cell.border = BOX
+            cell.alignment = Alignment(
+                horizontal="center" if cell.column > 1 else "center",
+                vertical="center", wrap_text=True
+            )
+            if cell.row >= 5 and cell.row != 11 and cell.row != row_num:
+                cell.font = cell.font.copy(name="Times New Roman", size=10)
+    for r in (5, 6, 7, 8, 9, row_num):
+        for cell in ws[r]:
+            cell.font = Font(name="Times New Roman", size=10, bold=(r in (6, 8, row_num)))
+    for col, width in {"A": 36, "B": 13, "C": 13, "D": 13, "E": 13, "F": 15, "G": 13}.items():
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = "B5"
+    ws.auto_filter.ref = f"A4:G{last_row}"
+    return {
+        "circle": circle, "booking_date": booking_date, "assured_date": assured_date,
+        "products": products, "reason_maps": reason_maps, "reasons": reasons,
+    }
+
+
+def r24_make_workbook(frame):
+    wb = Workbook()
+    wb.remove(wb.active)
+    summaries = []
+    groups = frame.groupby(
+        ["delivery_circle", "Booking Date", "Assured Delivery Date"],
+        dropna=False, sort=True
+    )
+    used_names = set()
+    for (circle, booking_date, assured_date), group in groups:
+        safe = re.sub(r"[\[\]\:\*\?\/\\]", " ", str(circle)).strip() or "Circle"
+        base = (safe[:18] + " " + str(booking_date).replace(".", ""))[:31]
+        name, suffix = base, 1
+        while name in used_names:
+            suffix += 1
+            name = (base[:27] + f"_{suffix}")[:31]
+        used_names.add(name)
+        ws_info = r24_build_sheet(wb, circle, booking_date, assured_date, group)
+        wb.active = wb.sheetnames.index(ws_info and wb.sheetnames[-1])
+        wb[wb.sheetnames[-1]].title = name
+        for (_, display) in R24_PRODUCTS:
+            stat = ws_info["products"][display]
+            summaries.append([
+                circle, booking_date, assured_date, display, stat["total"],
+                stat["attempted"], stat["delivered"], stat["not_delivered"],
+                stat["delivered"] / stat["total"] if stat["total"] else 0,
+                stat["not_delivered"] / stat["total"] if stat["total"] else 0,
+            ])
+    # First sheet gives a compact all-circle roll-up for easy checking.
+    ws = wb.create_sheet("All Circles Summary", 0)
+    headers = [
+        "Delivery Circle", "Booking Date", "Assured Delivery Date", "Product",
+        "Total Articles", "Delivery Attempted", "Delivered", "Not Delivered",
+        "Delivered %", "Not Delivered %",
+    ]
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="4472C4")
+        cell.border = BOX
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for item in summaries:
+        ws.append(item)
+    for row in ws.iter_rows(min_row=2, max_row=ws.max_row):
+        for cell in row:
+            cell.border = BOX
+            if cell.column in (9, 10):
+                cell.number_format = "0.00%"
+    for col, width in {"A": 28, "B": 15, "C": 19, "D": 20, "E": 16, "F": 20, "G": 14, "H": 17, "I": 14, "J": 17}.items():
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:J{ws.max_row}"
+    return to_bytes(wb), summaries
+
+
+def page_24_circle_report(st):
+    st.title("24 Reports")
+    st.info(
+        "Upload the all-Circle ADD booking/delivery CSV. The app creates the same "
+        "24 SP DOC, 24 SP PARCEL and 24 SPP PARSPL performance statement as the sample, "
+        "with a separate worksheet for each delivery circle and date combination."
+    )
+    uploaded = st.file_uploader(
+        "Upload ADD booking/delivery raw data (CSV)", type=["csv"], key="r24_add_csv"
+    )
+    if not uploaded:
+        st.caption(
+            "The report uses delivery_circle, article_type, delivery_attempted and "
+            "delivery_remarks from the ADD export. 48-hour products are excluded from this 24 report."
+        )
+        return
+    try:
+        frame = r24_prepare_frame(uploaded)
+    except Exception as exc:
+        st.error(f"Could not read the ADD raw data: {exc}")
+        return
+    circles = sorted(frame["delivery_circle"].dropna().unique().tolist())
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Delivery circles", f"{len(circles):,}")
+    c2.metric("24-hour articles", f"{len(frame):,}")
+    c3.metric("Booking date(s)", f"{frame['Booking Date'].nunique():,}")
+    output, summary_rows = r24_make_workbook(frame)
+    st.download_button(
+        "Download 24 Circle-wise Performance Report (Excel)",
+        output, "24_Circle_wise_Delivery_Performance.xlsx", XLSX, type="primary"
+    )
+    choices = sorted(
+        frame.groupby(["delivery_circle", "Booking Date", "Assured Delivery Date"], dropna=False).groups.keys(),
+        key=lambda x: (str(x[0]), str(x[1]), str(x[2]))
+    )
+    selected = st.selectbox(
+        "Preview circle / booking date / assured delivery date",
+        choices,
+        format_func=lambda x: f"{x[0]} | Booking: {x[1]} | Assured: {x[2]}",
+        key="r24_preview_choice"
+    )
+    sample = frame[
+        (frame["delivery_circle"] == selected[0]) &
+        (frame["Booking Date"] == selected[1]) &
+        (frame["Assured Delivery Date"] == selected[2])
+    ]
+    products, reason_maps, reasons = r24_circle_table(sample)
+    preview_rows = []
+    for label, key in [
+        ("Total Articles", "total"), ("Delivery Attempted", "attempted"),
+        ("Delivery Not Attempted", "not_attempted"), ("Delivered", "delivered"),
+        ("Not delivered", "not_delivered")
+    ]:
+        row = {"Particulars": label}
+        for _, display in R24_PRODUCTS:
+            count = products[display][key]
+            total = products[display]["total"]
+            row[f"{display} Articles"] = count
+            row[f"{display} Percentage"] = f"{count / total:.2%}" if total else "—"
+        preview_rows.append(row)
+    st.markdown("**Articles Received for Delivery**")
+    st.dataframe(pd.DataFrame(preview_rows), use_container_width=True, hide_index=True)
+    reason_rows = []
+    for reason in reasons:
+        row = {"Remarks for Non-Delivery Articles": reason}
+        for _, display in R24_PRODUCTS:
+            count = reason_maps[display].get(reason, 0)
+            total = products[display]["total"]
+            row[f"{display} Articles"] = count
+            row[f"{display} Percentage"] = f"{count / total:.2%}" if total and count else "—"
+        reason_rows.append(row)
+    subtotal_row = {"Remarks for Non-Delivery Articles": "Sub Total"}
+    for _, display in R24_PRODUCTS:
+        subtotal_row[f"{display} Articles"] = products[display]["not_delivered"]
+        total = products[display]["total"]
+        subtotal_row[f"{display} Percentage"] = f"{products[display]['not_delivered'] / total:.2%}" if total else "—"
+    reason_rows.append(subtotal_row)
+    st.markdown("**Remarks for Non-Delivery Articles**")
+    st.dataframe(pd.DataFrame(reason_rows), use_container_width=True, hide_index=True)
+
+
 def main():
     import streamlit as st
     st.set_page_config(page_title="D+0 Analytics", layout="wide")
@@ -4141,7 +4508,8 @@ def main():
              "Text for DC/NDC/24 Reports": page_text, "DSS App report": page_dss,
              "COD Collection Report": page_cod,
              "24/48 Reports": page_2448,
-             "Reasons for Return Consolidation": page_reasons_return}
+             "Reasons for Return Consolidation": page_reasons_return,
+             "24 Reports": page_24_circle_report}
     pages[st.sidebar.radio("Select", list(pages))](st)
 
 
