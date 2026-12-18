@@ -4777,11 +4777,21 @@ def d0_datewise_workbook(grouped):
                 cell.font = body_font
                 cell.alignment = Alignment(horizontal="center", vertical="center")
                 cell.border = border
+        # Period total for each office is a weighted D+0 delivery percentage:
+        # sum(D0 Delivered) / sum(Received), not a sum or simple average of daily rates.
         total_row = 7 + len(dates)
         ws.cell(total_row, 1, "Total")
+        office_totals = part.groupby("Office Name")[["Received", "D0 Delivered"]].sum()
+        for col_idx, office in enumerate(offices, 2):
+            received_total = float(office_totals.at[office, "Received"]) if office in office_totals.index else 0.0
+            delivered_total = float(office_totals.at[office, "D0 Delivered"]) if office in office_totals.index else 0.0
+            total_rate = delivered_total / received_total if received_total else None
+            cell = ws.cell(total_row, col_idx, total_rate)
+            cell.number_format = "0.00%"
         for col_idx in range(1, last_col + 1):
             cell = ws.cell(total_row, col_idx)
             cell.font = header_font
+            cell.fill = PatternFill("solid", fgColor="D9EAD3")
             cell.border = border
             cell.alignment = Alignment(horizontal="center", vertical="center")
         ws.column_dimensions["A"].width = 15
@@ -4810,7 +4820,8 @@ def page_d0_datewise(st):
         "Upload the raw D+0 CSV. The app creates a separate sheet for each Division, "
         "with one row per date and one column per delivery office. D+0 Delivery % is "
         "calculated as D0 Delivered ÷ Received. Dates are arranged chronologically "
-        "(1 November, 2 November, and so on), matching your sample."
+        "(1 November, 2 November, and so on), matching your sample. The Total row shows "
+        "each office's weighted period delivery percentage: total D0 Delivered divided by total Received."
     )
     uploaded = st.file_uploader(
         "Upload raw D+0 data (CSV)", type=["csv"], key="d0_datewise_csv"
@@ -4846,6 +4857,15 @@ def page_d0_datewise(st):
     preview = preview.pivot(index="Date", columns="Office Name", values="D+0 Delivery %").reset_index()
     preview["_sort"] = pd.to_datetime(preview["Date"], format="%d-%m-%Y")
     preview = preview.sort_values("_sort").drop(columns="_sort")
+    # Match the workbook's period-total row in the on-screen preview.
+    totals = preview.drop(columns=["Date"]).copy()
+    total_row = {"Date": "Total"}
+    office_totals = grouped[grouped["Division Name"].eq(selected_division)].groupby("Office Name")[["Received", "D0 Delivered"]].sum()
+    for office in preview.columns.drop("Date"):
+        rec = float(office_totals.at[office, "Received"]) if office in office_totals.index else 0.0
+        delivered = float(office_totals.at[office, "D0 Delivered"]) if office in office_totals.index else 0.0
+        total_row[office] = f"{delivered / rec:.2%}" if rec else "—"
+    preview = pd.concat([preview, pd.DataFrame([total_row])], ignore_index=True)
     st.subheader(selected_division)
     st.dataframe(preview, use_container_width=True, hide_index=True)
 
