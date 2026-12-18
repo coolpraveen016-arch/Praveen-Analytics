@@ -4918,6 +4918,16 @@ def page_d0_datewise(st):
         grouped = d0_datewise_prepare(uploaded.getvalue())
         output, divisions, start_date, end_date = d0_datewise_workbook(grouped)
         pdf_output = d0_datewise_pdf(grouped)
+    except ModuleNotFoundError as exc:
+        if exc.name == "reportlab":
+            st.error(
+                "PDF support is not installed on this deployment. Add `reportlab>=4.0` "
+                "to the app's requirements.txt file and redeploy. The Excel report is "
+                "available once the report data has been processed."
+            )
+        else:
+            st.error(f"Could not prepare the D+0 date-wise report: missing dependency {exc.name!r}.")
+        return
     except Exception as exc:
         st.error(f"Could not prepare the D+0 date-wise report: {exc}")
         return
