@@ -4695,6 +4695,161 @@ def page_24_circle_report(st):
     )
 
 
+
+# ---------- D+0 Date-wise Division Reports ----------
+def d0_datewise_prepare(raw_bytes):
+    """Read the ADD-style D+0 CSV and aggregate office-wise D+0 delivery % by date."""
+    try:
+        frame = pd.read_csv(io.BytesIO(raw_bytes), low_memory=False)
+    except Exception:
+        frame = pd.read_csv(io.BytesIO(raw_bytes), encoding="latin1", low_memory=False)
+    required = ["Division Name", "Office Name", "receipt_date", "Received", "D0 Delivered"]
+    missing = [c for c in required if c not in frame.columns]
+    if missing:
+        raise ValueError("Missing required columns: " + ", ".join(missing))
+    f = frame.copy()
+    f["Division Name"] = f["Division Name"].fillna("").astype(str).str.strip()
+    f["Office Name"] = f["Office Name"].fillna("").astype(str).str.strip()
+    f["Report Date"] = pd.to_datetime(f["receipt_date"], errors="coerce", utc=True).dt.tz_convert("Asia/Kolkata").dt.date
+    f["Received"] = pd.to_numeric(f["Received"], errors="coerce").fillna(0)
+    f["D0 Delivered"] = pd.to_numeric(f["D0 Delivered"], errors="coerce").fillna(0)
+    f = f[(f["Division Name"] != "") & (f["Office Name"] != "") & f["Report Date"].notna()].copy()
+    if f.empty:
+        raise ValueError("No valid division, office and receipt-date records were found.")
+    # Sum counts first, then calculate the weighted D+0 delivery percentage.
+    grouped = f.groupby(["Division Name", "Report Date", "Office Name"], as_index=False)[
+        ["Received", "D0 Delivered"]
+    ].sum()
+    grouped["D+0 Delivery %"] = grouped.apply(
+        lambda r: r["D0 Delivered"] / r["Received"] if r["Received"] else None, axis=1
+    )
+    return grouped
+
+
+def d0_datewise_workbook(grouped):
+    wb = Workbook()
+    wb.remove(wb.active)
+    thin = Side(style="thin", color="000000")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    title_font = Font(name="Times New Roman", size=14, bold=True, underline="single")
+    heading_font = Font(name="Times New Roman", size=13, bold=True, underline="single")
+    header_font = Font(name="Times New Roman", size=12, bold=True)
+    body_font = Font(name="Times New Roman", size=12)
+    divisions = sorted(grouped["Division Name"].unique(), key=lambda x: x.casefold())
+    min_date = grouped["Report Date"].min()
+    max_date = grouped["Report Date"].max()
+    for division in divisions:
+        part = grouped[grouped["Division Name"].eq(division)].copy()
+        dates = sorted(part["Report Date"].unique())  # chronological: 1 Nov, 2 Nov, ...
+        offices = sorted(part["Office Name"].unique(), key=lambda x: x.casefold())
+        ws = wb.create_sheet(division[:31])
+        last_col = len(offices) + 1
+        last_letter = L(last_col)
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_col)
+        ws.cell(1, 1, "ANNEXURE-I")
+        ws.cell(1, 1).font = title_font
+        ws.cell(1, 1).alignment = Alignment(horizontal="center", vertical="center")
+        ws.merge_cells(start_row=3, start_column=1, end_row=3, end_column=last_col)
+        ws.cell(3, 1, f"D+0 Performance of Delivery Centers in {division} for the period from")
+        ws.cell(3, 1).font = heading_font
+        ws.cell(3, 1).alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.merge_cells(start_row=4, start_column=1, end_row=4, end_column=last_col)
+        ws.cell(4, 1, f"{min_date.strftime('%d.%m.%Y')} to {max_date.strftime('%d.%m.%Y')}")
+        ws.cell(4, 1).font = heading_font
+        ws.cell(4, 1).alignment = Alignment(horizontal="center", vertical="center")
+        headers = ["Date"] + offices
+        for col_idx, value in enumerate(headers, 1):
+            cell = ws.cell(6, col_idx, value)
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell.border = border
+        pivot = part.pivot(index="Report Date", columns="Office Name", values="D+0 Delivery %")
+        for row_idx, report_date in enumerate(dates, 7):
+            c = ws.cell(row_idx, 1, report_date)
+            c.number_format = "dd-mm-yyyy"
+            c.font = body_font
+            c.alignment = Alignment(horizontal="center", vertical="center")
+            c.border = border
+            for col_idx, office in enumerate(offices, 2):
+                value = pivot.at[report_date, office] if report_date in pivot.index and office in pivot.columns else None
+                cell = ws.cell(row_idx, col_idx, value)
+                cell.number_format = "0.00%"
+                cell.font = body_font
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+                cell.border = border
+        total_row = 7 + len(dates)
+        ws.cell(total_row, 1, "Total")
+        for col_idx in range(1, last_col + 1):
+            cell = ws.cell(total_row, col_idx)
+            cell.font = header_font
+            cell.border = border
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        ws.column_dimensions["A"].width = 15
+        for col_idx in range(2, last_col + 1):
+            ws.column_dimensions[L(col_idx)].width = max(17, min(25, max(len(str(offices[col_idx-2])) + 2, 17)))
+        ws.row_dimensions[1].height = 24
+        ws.row_dimensions[3].height = 26
+        ws.row_dimensions[4].height = 24
+        ws.row_dimensions[6].height = 34
+        ws.freeze_panes = "B7"
+        ws.sheet_view.showGridLines = False
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.print_title_rows = "1:6"
+        ws.print_area = f"A1:{last_letter}{total_row}"
+        ws.sheet_properties.outlinePr.summaryBelow = True
+    return to_bytes(wb), divisions, min_date, max_date
+
+
+def page_d0_datewise(st):
+    st.title("D+0 Date-wise Division Reports")
+    st.info(
+        "Upload the raw D+0 CSV. The app creates a separate sheet for each Division, "
+        "with one row per date and one column per delivery office. D+0 Delivery % is "
+        "calculated as D0 Delivered ÷ Received. Dates are arranged chronologically "
+        "(1 November, 2 November, and so on), matching your sample."
+    )
+    uploaded = st.file_uploader(
+        "Upload raw D+0 data (CSV)", type=["csv"], key="d0_datewise_csv"
+    )
+    if not uploaded:
+        return
+    try:
+        grouped = d0_datewise_prepare(uploaded.getvalue())
+        output, divisions, start_date, end_date = d0_datewise_workbook(grouped)
+    except Exception as exc:
+        st.error(f"Could not prepare the D+0 date-wise report: {exc}")
+        return
+    a, b, c = st.columns(3)
+    a.metric("Divisions", f"{len(divisions):,}")
+    b.metric("Delivery offices", f"{grouped['Office Name'].nunique():,}")
+    c.metric("Report dates", f"{grouped['Report Date'].nunique():,}")
+    st.download_button(
+        "Download D+0 Date-wise Division Report (Excel)",
+        output,
+        f"D0_Date_Wise_Division_Report_{start_date:%d%m%Y}_{end_date:%d%m%Y}.xlsx",
+        XLSX,
+        type="primary",
+        key="d0_datewise_download"
+    )
+    selected_division = st.selectbox(
+        "Preview division", divisions, key="d0_datewise_preview_division"
+    )
+    preview = grouped[grouped["Division Name"].eq(selected_division)].copy()
+    preview["Date"] = pd.to_datetime(preview["Report Date"]).dt.strftime("%d-%m-%Y")
+    preview["D+0 Delivery %"] = preview["D+0 Delivery %"].map(
+        lambda x: f"{x:.2%}" if pd.notna(x) else "—"
+    )
+    preview = preview.pivot(index="Date", columns="Office Name", values="D+0 Delivery %").reset_index()
+    preview["_sort"] = pd.to_datetime(preview["Date"], format="%d-%m-%Y")
+    preview = preview.sort_values("_sort").drop(columns="_sort")
+    st.subheader(selected_division)
+    st.dataframe(preview, use_container_width=True, hide_index=True)
+
+
 def main():
     import streamlit as st
     st.set_page_config(page_title="D+0 Analytics", layout="wide")
@@ -4707,7 +4862,8 @@ def main():
              "COD Collection Report": page_cod,
              "24/48 Reports": page_2448,
              "Reasons for Return Consolidation": page_reasons_return,
-             "24 Reports": page_24_circle_report}
+             "24 Reports": page_24_circle_report,
+             "D+0 Date-wise Reports": page_d0_datewise}
     pages[st.sidebar.radio("Select", list(pages))](st)
 
 
