@@ -4814,6 +4814,122 @@ def d0_datewise_workbook(grouped):
     return to_bytes(wb), divisions, min_date, max_date
 
 
+
+def d0_datewise_pdf(grouped):
+    """Create a landscape PDF with exactly one page per division."""
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import (
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
+    )
+
+    buffer = io.BytesIO()
+    page_size = landscape(A4)
+    doc = SimpleDocTemplate(
+        buffer, pagesize=page_size,
+        rightMargin=9 * mm, leftMargin=9 * mm,
+        topMargin=8 * mm, bottomMargin=8 * mm,
+        title="D+0 Date-wise Division Reports",
+        author="D+0 Analytics"
+    )
+    styles = getSampleStyleSheet()
+    annexure_style = ParagraphStyle(
+        "AnnexureTitle", parent=styles["Normal"], fontName="Times-Bold",
+        fontSize=12, leading=14, alignment=TA_CENTER, spaceAfter=12
+    )
+    heading_style = ParagraphStyle(
+        "DivisionHeading", parent=styles["Normal"], fontName="Times-Bold",
+        fontSize=10, leading=12, alignment=TA_CENTER, spaceAfter=2
+    )
+    period_style = ParagraphStyle(
+        "PeriodHeading", parent=heading_style, fontSize=9, leading=11, spaceAfter=9
+    )
+    header_style = ParagraphStyle(
+        "ColumnHeader", parent=styles["Normal"], fontName="Times-Bold",
+        fontSize=7, leading=8, alignment=TA_CENTER, wordWrap="CJK"
+    )
+    cell_style = ParagraphStyle(
+        "Cell", parent=styles["Normal"], fontName="Times-Roman",
+        fontSize=7, leading=8, alignment=TA_CENTER
+    )
+    total_style = ParagraphStyle(
+        "TotalCell", parent=cell_style, fontName="Times-Bold"
+    )
+
+    divisions = sorted(grouped["Division Name"].unique(), key=lambda x: x.casefold())
+    min_date = grouped["Report Date"].min()
+    max_date = grouped["Report Date"].max()
+    available_width = page_size[0] - doc.leftMargin - doc.rightMargin
+    story = []
+
+    for division_index, division in enumerate(divisions):
+        part = grouped[grouped["Division Name"].eq(division)].copy()
+        dates = sorted(part["Report Date"].unique())
+        offices = sorted(part["Office Name"].unique(), key=lambda x: x.casefold())
+
+        story.append(Paragraph("ANNEXURE-I", annexure_style))
+        story.append(Paragraph(
+            f"D+0 Performance of Delivery Centers in {division} for the period from",
+            heading_style
+        ))
+        story.append(Paragraph(
+            f"{min_date.strftime('%d.%m.%Y')} to {max_date.strftime('%d.%m.%Y')}",
+            period_style
+        ))
+
+        header = [Paragraph("Date", header_style)] + [
+            Paragraph(str(office).replace("&", "&amp;"), header_style) for office in offices
+        ]
+        table_data = [header]
+        pivot = part.pivot(index="Report Date", columns="Office Name", values="D+0 Delivery %")
+        for report_date in dates:
+            row = [Paragraph(report_date.strftime("%d-%m-%Y"), cell_style)]
+            for office in offices:
+                value = pivot.at[report_date, office] if report_date in pivot.index and office in pivot.columns else None
+                row.append(Paragraph(f"{value:.2%}" if pd.notna(value) else "—", cell_style))
+            table_data.append(row)
+
+        # Period total is weighted: total D0 Delivered / total Received.
+        office_totals = part.groupby("Office Name")[["Received", "D0 Delivered"]].sum()
+        total_row = [Paragraph("Total", total_style)]
+        for office in offices:
+            received_total = float(office_totals.at[office, "Received"])
+            delivered_total = float(office_totals.at[office, "D0 Delivered"])
+            rate = delivered_total / received_total if received_total else None
+            total_row.append(Paragraph(f"{rate:.2%}" if rate is not None else "—", total_style))
+        table_data.append(total_row)
+
+        # Reserve a readable date column; divide the remaining page width evenly.
+        date_width = min(24 * mm, available_width * 0.13)
+        office_width = (available_width - date_width) / max(len(offices), 1)
+        col_widths = [date_width] + [office_width] * len(offices)
+        font_size = 7 if len(offices) <= 10 else max(5.2, 70 / len(offices))
+        pdf_table = Table(
+            table_data, colWidths=col_widths, repeatRows=1,
+            hAlign="CENTER"
+        )
+        pdf_table.setStyle(TableStyle([
+            ("GRID", (0, 0), (-1, -1), 0.55, colors.black),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#D9EAF7")),
+            ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#D9EAD3")),
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 2),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ]))
+        pdf_table.setStyle(TableStyle([("FONTSIZE", (0, 0), (-1, -1), font_size)]))
+        story.append(pdf_table)
+        if division_index < len(divisions) - 1:
+            story.append(PageBreak())
+
+    doc.build(story)
+    return buffer.getvalue()
+
 def page_d0_datewise(st):
     st.title("D+0 Date-wise Division Reports")
     st.info(
@@ -4831,6 +4947,7 @@ def page_d0_datewise(st):
     try:
         grouped = d0_datewise_prepare(uploaded.getvalue())
         output, divisions, start_date, end_date = d0_datewise_workbook(grouped)
+        pdf_output = d0_datewise_pdf(grouped)
     except Exception as exc:
         st.error(f"Could not prepare the D+0 date-wise report: {exc}")
         return
@@ -4838,7 +4955,8 @@ def page_d0_datewise(st):
     a.metric("Divisions", f"{len(divisions):,}")
     b.metric("Delivery offices", f"{grouped['Office Name'].nunique():,}")
     c.metric("Report dates", f"{grouped['Report Date'].nunique():,}")
-    st.download_button(
+    download_excel, download_pdf = st.columns(2)
+    download_excel.download_button(
         "Download D+0 Date-wise Division Report (Excel)",
         output,
         f"D0_Date_Wise_Division_Report_{start_date:%d%m%Y}_{end_date:%d%m%Y}.xlsx",
@@ -4846,6 +4964,14 @@ def page_d0_datewise(st):
         type="primary",
         key="d0_datewise_download"
     )
+    download_pdf.download_button(
+        "Download D+0 Date-wise Division Report (PDF)",
+        pdf_output,
+        f"D0_Date_Wise_Division_Report_{start_date:%d%m%Y}_{end_date:%d%m%Y}.pdf",
+        "application/pdf",
+        key="d0_datewise_pdf_download"
+    )
+    st.caption("The PDF is landscape A4, with one division on each page. The Excel download remains unchanged.")
     selected_division = st.selectbox(
         "Preview division", divisions, key="d0_datewise_preview_division"
     )
