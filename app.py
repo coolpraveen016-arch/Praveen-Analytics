@@ -4698,32 +4698,65 @@ def page_24_circle_report(st):
 
 # ---------- D+0 Date-wise Division Reports ----------
 def d0_datewise_prepare(raw_bytes):
-    """Read the ADD-style D+0 CSV and aggregate office-wise D+0 delivery % by date."""
+    """Read raw D+0 CSV and calculate daily delivery, redirection and return rates."""
     try:
         frame = pd.read_csv(io.BytesIO(raw_bytes), low_memory=False)
     except Exception:
         frame = pd.read_csv(io.BytesIO(raw_bytes), encoding="latin1", low_memory=False)
-    required = ["Division Name", "Office Name", "receipt_date", "Received", "D0 Delivered"]
+    required = [
+        "Division Name", "Office Name", "receipt_date", "Received",
+        "D0 Delivered", "D0 Redirected", "D0 Returned"
+    ]
     missing = [c for c in required if c not in frame.columns]
     if missing:
         raise ValueError("Missing required columns: " + ", ".join(missing))
     f = frame.copy()
     f["Division Name"] = f["Division Name"].fillna("").astype(str).str.strip()
     f["Office Name"] = f["Office Name"].fillna("").astype(str).str.strip()
-    f["Report Date"] = pd.to_datetime(f["receipt_date"], errors="coerce", utc=True).dt.tz_convert("Asia/Kolkata").dt.date
-    f["Received"] = pd.to_numeric(f["Received"], errors="coerce").fillna(0)
-    f["D0 Delivered"] = pd.to_numeric(f["D0 Delivered"], errors="coerce").fillna(0)
+    f["Report Date"] = pd.to_datetime(
+        f["receipt_date"], errors="coerce", utc=True
+    ).dt.tz_convert("Asia/Kolkata").dt.date
+    for col in ("Received", "D0 Delivered", "D0 Redirected", "D0 Returned"):
+        f[col] = pd.to_numeric(f[col], errors="coerce").fillna(0)
     f = f[(f["Division Name"] != "") & (f["Office Name"] != "") & f["Report Date"].notna()].copy()
     if f.empty:
         raise ValueError("No valid division, office and receipt-date records were found.")
-    # Sum counts first, then calculate the weighted D+0 delivery percentage.
-    grouped = f.groupby(["Division Name", "Report Date", "Office Name"], as_index=False)[
-        ["Received", "D0 Delivered"]
-    ].sum()
-    grouped["D+0 Delivery %"] = grouped.apply(
-        lambda r: r["D0 Delivered"] / r["Received"] if r["Received"] else None, axis=1
-    )
+    grouped = f.groupby(
+        ["Division Name", "Report Date", "Office Name"], as_index=False
+    )[["Received", "D0 Delivered", "D0 Redirected", "D0 Returned"]].sum()
+    for metric, label in (("D0 Delivered", "D+0 Delivery %"),
+                          ("D0 Redirected", "D+0 Redirection %"),
+                          ("D0 Returned", "D+0 Return %")):
+        grouped[label] = grouped.apply(
+            lambda r, m=metric: r[m] / r["Received"] if r["Received"] else None,
+            axis=1
+        )
     return grouped
+
+
+def d0_datewise_metric_view(part, metric_col, ascending=False):
+    """Return dates, independently ordered offices, daily pivot and weighted totals."""
+    dates = sorted(part["Report Date"].unique())
+    totals = part.groupby("Office Name")[["Received", "D0 Delivered", "D0 Redirected", "D0 Returned"]].sum()
+    metric_count = {
+        "D+0 Delivery %": "D0 Delivered",
+        "D+0 Redirection %": "D0 Redirected",
+        "D+0 Return %": "D0 Returned",
+    }[metric_col]
+    rates = {}
+    for office in totals.index:
+        received = float(totals.at[office, "Received"])
+        count = float(totals.at[office, metric_count])
+        rates[office] = count / received if received else None
+    if ascending:
+        offices = sorted(
+            totals.index,
+            key=lambda office: (rates[office] is None, rates[office] if rates[office] is not None else float("inf"), office.casefold())
+        )
+    else:
+        offices = sorted(totals.index, key=lambda x: x.casefold())
+    pivot = part.pivot(index="Report Date", columns="Office Name", values=metric_col)
+    return dates, offices, pivot, rates
 
 
 def d0_datewise_workbook(grouped):
@@ -4732,75 +4765,85 @@ def d0_datewise_workbook(grouped):
     thin = Side(style="thin", color="000000")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     title_font = Font(name="Times New Roman", size=14, bold=True, underline="single")
-    heading_font = Font(name="Times New Roman", size=13, bold=True, underline="single")
-    header_font = Font(name="Times New Roman", size=12, bold=True)
-    body_font = Font(name="Times New Roman", size=12)
+    heading_font = Font(name="Times New Roman", size=12, bold=True, underline="single")
+    header_font = Font(name="Times New Roman", size=10, bold=True)
+    body_font = Font(name="Times New Roman", size=10)
+    metrics = [
+        ("D+0 Delivery %", "Delivery Centers", False),
+        ("D+0 Redirection %", "Redirection Centers", True),
+        ("D+0 Return %", "Return Centers", True),
+    ]
     divisions = sorted(grouped["Division Name"].unique(), key=lambda x: x.casefold())
-    min_date = grouped["Report Date"].min()
-    max_date = grouped["Report Date"].max()
+    min_date, max_date = grouped["Report Date"].min(), grouped["Report Date"].max()
+
     for division in divisions:
         part = grouped[grouped["Division Name"].eq(division)].copy()
-        dates = sorted(part["Report Date"].unique())  # chronological: 1 Nov, 2 Nov, ...
-        offices = sorted(part["Office Name"].unique(), key=lambda x: x.casefold())
         ws = wb.create_sheet(division[:31])
-        last_col = len(offices) + 1
-        last_letter = L(last_col)
+        # Use the largest table width for centered report headings.
+        max_offices = max(part["Office Name"].nunique(), 1)
+        last_col = max_offices + 1
         ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_col)
         ws.cell(1, 1, "ANNEXURE-I")
         ws.cell(1, 1).font = title_font
         ws.cell(1, 1).alignment = Alignment(horizontal="center", vertical="center")
-        ws.merge_cells(start_row=3, start_column=1, end_row=3, end_column=last_col)
-        ws.cell(3, 1, f"D+0 Performance of Delivery Centers in {division} for the period from")
-        ws.cell(3, 1).font = heading_font
-        ws.cell(3, 1).alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        ws.merge_cells(start_row=4, start_column=1, end_row=4, end_column=last_col)
-        ws.cell(4, 1, f"{min_date.strftime('%d.%m.%Y')} to {max_date.strftime('%d.%m.%Y')}")
-        ws.cell(4, 1).font = heading_font
-        ws.cell(4, 1).alignment = Alignment(horizontal="center", vertical="center")
-        headers = ["Date"] + offices
-        for col_idx, value in enumerate(headers, 1):
-            cell = ws.cell(6, col_idx, value)
-            cell.font = header_font
+        row = 3
+        for metric_col, title, sort_ascending in metrics:
+            dates, offices, pivot, rates = d0_datewise_metric_view(part, metric_col, sort_ascending)
+            end_col = len(offices) + 1
+            end_letter = L(end_col)
+            ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=end_col)
+            cell = ws.cell(row, 1, f"D+0 Performance of {title} in {division} for the period from")
+            cell.font = heading_font
             cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-            cell.border = border
-        pivot = part.pivot(index="Report Date", columns="Office Name", values="D+0 Delivery %")
-        for row_idx, report_date in enumerate(dates, 7):
-            c = ws.cell(row_idx, 1, report_date)
-            c.number_format = "dd-mm-yyyy"
-            c.font = body_font
-            c.alignment = Alignment(horizontal="center", vertical="center")
-            c.border = border
-            for col_idx, office in enumerate(offices, 2):
-                value = pivot.at[report_date, office] if report_date in pivot.index and office in pivot.columns else None
-                cell = ws.cell(row_idx, col_idx, value)
-                cell.number_format = "0.00%"
+            ws.merge_cells(start_row=row + 1, start_column=1, end_row=row + 1, end_column=end_col)
+            cell = ws.cell(row + 1, 1, f"{min_date:%d.%m.%Y} to {max_date:%d.%m.%Y}")
+            cell.font = heading_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            header_row = row + 3
+            for col_idx, value in enumerate(["Date"] + offices, 1):
+                cell = ws.cell(header_row, col_idx, value)
+                cell.font = header_font
+                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                cell.border = border
+            for row_idx, report_date in enumerate(dates, header_row + 1):
+                cell = ws.cell(row_idx, 1, report_date)
+                cell.number_format = "dd-mm-yyyy"
                 cell.font = body_font
                 cell.alignment = Alignment(horizontal="center", vertical="center")
                 cell.border = border
-        # Period total for each office is a weighted D+0 delivery percentage:
-        # sum(D0 Delivered) / sum(Received), not a sum or simple average of daily rates.
-        total_row = 7 + len(dates)
-        ws.cell(total_row, 1, "Total")
-        office_totals = part.groupby("Office Name")[["Received", "D0 Delivered"]].sum()
-        for col_idx, office in enumerate(offices, 2):
-            received_total = float(office_totals.at[office, "Received"]) if office in office_totals.index else 0.0
-            delivered_total = float(office_totals.at[office, "D0 Delivered"]) if office in office_totals.index else 0.0
-            total_rate = delivered_total / received_total if received_total else None
-            cell = ws.cell(total_row, col_idx, total_rate)
-            cell.number_format = "0.00%"
-        for col_idx in range(1, last_col + 1):
-            cell = ws.cell(total_row, col_idx)
-            cell.font = header_font
-            cell.fill = PatternFill("solid", fgColor="D9EAD3")
-            cell.border = border
-            cell.alignment = Alignment(horizontal="center", vertical="center")
+                for col_idx, office in enumerate(offices, 2):
+                    value = pivot.at[report_date, office] if report_date in pivot.index and office in pivot.columns else None
+                    cell = ws.cell(row_idx, col_idx, value)
+                    cell.number_format = "0.00%"
+                    cell.font = body_font
+                    cell.alignment = Alignment(horizontal="center", vertical="center")
+                    cell.border = border
+            total_row = header_row + 1 + len(dates)
+            total_cell = ws.cell(total_row, 1, "Total")
+            total_cell.font = header_font
+            total_cell.fill = PatternFill("solid", fgColor="D9EAD3")
+            total_cell.border = border
+            total_cell.alignment = Alignment(horizontal="center", vertical="center")
+            for col_idx, office in enumerate(offices, 2):
+                value = rates[office]
+                cell = ws.cell(total_row, col_idx, value)
+                cell.number_format = "0.00%"
+                cell.font = header_font
+                cell.fill = PatternFill("solid", fgColor="D9EAD3")
+                cell.border = border
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            ws.row_dimensions[row].height = 24
+            ws.row_dimensions[row + 1].height = 20
+            ws.row_dimensions[header_row].height = 32
+            row = total_row + 3
+
         ws.column_dimensions["A"].width = 15
         for col_idx in range(2, last_col + 1):
-            ws.column_dimensions[L(col_idx)].width = max(17, min(25, max(len(str(offices[col_idx-2])) + 2, 17)))
-        ws.row_dimensions[1].height = 24
-        ws.row_dimensions[3].height = 26
-        ws.row_dimensions[4].height = 24
-        ws.row_dimensions[6].height = 34
+            office = max(
+                (str(x) for x in part["Office Name"].unique()),
+                key=len, default=""
+            )
+            ws.column_dimensions[L(col_idx)].width = max(15, min(25, len(office) + 2))
         ws.freeze_panes = "B7"
         ws.sheet_view.showGridLines = False
         ws.page_setup.orientation = "landscape"
@@ -4808,20 +4851,104 @@ def d0_datewise_workbook(grouped):
         ws.page_setup.fitToWidth = 1
         ws.page_setup.fitToHeight = 0
         ws.sheet_properties.pageSetUpPr.fitToPage = True
-        ws.print_title_rows = "1:6"
-        ws.print_area = f"A1:{last_letter}{total_row}"
+        ws.print_area = f"A1:{L(last_col)}{row - 1}"
         ws.sheet_properties.outlinePr.summaryBelow = True
     return to_bytes(wb), divisions, min_date, max_date
+
+
+def d0_datewise_pdf(grouped):
+    """Create a compact landscape PDF with exactly one page per division.
+
+    Each office cell contains Delivery / Redirection / Return percentages for the date.
+    Redirection and return office order is available in the Excel's separate tables.
+    """
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, PageBreak
+
+    buffer = io.BytesIO()
+    page_size = landscape(A4)
+    doc = SimpleDocTemplate(
+        buffer, pagesize=page_size, rightMargin=7 * mm, leftMargin=7 * mm,
+        topMargin=6 * mm, bottomMargin=6 * mm,
+        title="D+0 Date-wise Division Reports", author="D+0 Analytics"
+    )
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle("D0Title", parent=styles["Normal"], fontName="Times-Bold",
+                                 fontSize=10, leading=11, alignment=TA_CENTER, spaceAfter=5)
+    head_style = ParagraphStyle("D0Head", parent=styles["Normal"], fontName="Times-Bold",
+                                fontSize=6, leading=6.5, alignment=TA_CENTER, wordWrap="CJK")
+    cell_style = ParagraphStyle("D0Cell", parent=styles["Normal"], fontName="Times-Roman",
+                                fontSize=5.8, leading=6.2, alignment=TA_CENTER)
+    total_style = ParagraphStyle("D0Total", parent=cell_style, fontName="Times-Bold")
+    divisions = sorted(grouped["Division Name"].unique(), key=lambda x: x.casefold())
+    min_date, max_date = grouped["Report Date"].min(), grouped["Report Date"].max()
+    width = page_size[0] - doc.leftMargin - doc.rightMargin
+    story = []
+    for idx, division in enumerate(divisions):
+        part = grouped[grouped["Division Name"].eq(division)].copy()
+        dates = sorted(part["Report Date"].unique())
+        offices = sorted(part["Office Name"].unique(), key=lambda x: x.casefold())
+        story.append(Paragraph("ANNEXURE-I", title_style))
+        story.append(Paragraph(
+            f"D+0 Date-wise Delivery, Redirection and Return Performance - {division}", title_style
+        ))
+        story.append(Paragraph(f"{min_date:%d.%m.%Y} to {max_date:%d.%m.%Y}", title_style))
+        pivots = {
+            label: part.pivot(index="Report Date", columns="Office Name", values=label)
+            for label in ("D+0 Delivery %", "D+0 Redirection %", "D+0 Return %")
+        }
+        table_data = [[Paragraph("Date", head_style)] + [Paragraph(str(o).replace("&", "&amp;"), head_style) for o in offices]]
+        for d in dates:
+            row = [Paragraph(d.strftime("%d-%m-%Y"), cell_style)]
+            for office in offices:
+                vals = []
+                for label in ("D+0 Delivery %", "D+0 Redirection %", "D+0 Return %"):
+                    pivot = pivots[label]
+                    v = pivot.at[d, office] if d in pivot.index and office in pivot.columns else None
+                    vals.append(f"{v:.1%}" if pd.notna(v) else "—")
+                row.append(Paragraph("D " + vals[0] + " | R " + vals[1] + " | Ret " + vals[2], cell_style))
+            table_data.append(row)
+        total = [Paragraph("Total", total_style)]
+        office_totals = part.groupby("Office Name")[["Received", "D0 Delivered", "D0 Redirected", "D0 Returned"]].sum()
+        for office in offices:
+            rec = float(office_totals.at[office, "Received"])
+            values = []
+            for col in ("D0 Delivered", "D0 Redirected", "D0 Returned"):
+                count = float(office_totals.at[office, col])
+                values.append(f"{count / rec:.1%}" if rec else "—")
+            total.append(Paragraph("D " + values[0] + " | R " + values[1] + " | Ret " + values[2], total_style))
+        table_data.append(total)
+        date_width = min(20 * mm, width * 0.12)
+        office_width = (width - date_width) / max(len(offices), 1)
+        table = Table(table_data, colWidths=[date_width] + [office_width] * len(offices), repeatRows=1)
+        table.setStyle(TableStyle([
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.black),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#D9EAF7")),
+            ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#D9EAD3")),
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 1), ("RIGHTPADDING", (0, 0), (-1, -1), 1),
+            ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+        ]))
+        story.append(table)
+        if idx < len(divisions) - 1:
+            story.append(PageBreak())
+    doc.build(story)
+    return buffer.getvalue()
 
 
 def page_d0_datewise(st):
     st.title("D+0 Date-wise Division Reports")
     st.info(
-        "Upload the raw D+0 CSV. The app creates a separate sheet for each Division, "
-        "with one row per date and one column per delivery office. D+0 Delivery % is "
-        "calculated as D0 Delivered ÷ Received. Dates are arranged chronologically "
-        "(1 November, 2 November, and so on), matching your sample. The Total row shows "
-        "each office's weighted period delivery percentage: total D0 Delivered divided by total Received."
+        "Upload the raw D+0 CSV. The report creates three date-wise performance tables for each division: "
+        "Delivery, Redirection and Return. Delivery offices are alphabetical in the delivery table; "
+        "redirection and return tables are independently sorted from lowest to highest weighted period percentage. "
+        "Each percentage is calculated as the respective count divided by Received. Total is weighted "
+        "(period count divided by period Received), not a simple average of daily percentages."
     )
     uploaded = st.file_uploader(
         "Upload raw D+0 data (CSV)", type=["csv"], key="d0_datewise_csv"
@@ -4831,6 +4958,7 @@ def page_d0_datewise(st):
     try:
         grouped = d0_datewise_prepare(uploaded.getvalue())
         output, divisions, start_date, end_date = d0_datewise_workbook(grouped)
+        pdf_output = d0_datewise_pdf(grouped)
     except Exception as exc:
         st.error(f"Could not prepare the D+0 date-wise report: {exc}")
         return
@@ -4838,35 +4966,40 @@ def page_d0_datewise(st):
     a.metric("Divisions", f"{len(divisions):,}")
     b.metric("Delivery offices", f"{grouped['Office Name'].nunique():,}")
     c.metric("Report dates", f"{grouped['Report Date'].nunique():,}")
-    st.download_button(
-        "Download D+0 Date-wise Division Report (Excel)",
-        output,
+    download_excel, download_pdf = st.columns(2)
+    download_excel.download_button(
+        "Download D+0 Date-wise Division Report (Excel)", output,
         f"D0_Date_Wise_Division_Report_{start_date:%d%m%Y}_{end_date:%d%m%Y}.xlsx",
-        XLSX,
-        type="primary",
-        key="d0_datewise_download"
+        XLSX, type="primary", key="d0_datewise_download"
+    )
+    download_pdf.download_button(
+        "Download D+0 Date-wise Division Report (PDF)", pdf_output,
+        f"D0_Date_Wise_Division_Report_{start_date:%d%m%Y}_{end_date:%d%m%Y}.pdf",
+        "application/pdf", key="d0_datewise_pdf_download"
+    )
+    st.caption(
+        "Excel: three separate sections per division. Redirection and Return offices are sorted low-to-high. "
+        "PDF: one page per division, with all three percentages shown together for each office and date."
     )
     selected_division = st.selectbox(
         "Preview division", divisions, key="d0_datewise_preview_division"
     )
-    preview = grouped[grouped["Division Name"].eq(selected_division)].copy()
-    preview["Date"] = pd.to_datetime(preview["Report Date"]).dt.strftime("%d-%m-%Y")
-    preview["D+0 Delivery %"] = preview["D+0 Delivery %"].map(
-        lambda x: f"{x:.2%}" if pd.notna(x) else "—"
+    selected_metric = st.selectbox(
+        "Preview performance", ["D+0 Delivery %", "D+0 Redirection %", "D+0 Return %"],
+        key="d0_datewise_preview_metric"
     )
-    preview = preview.pivot(index="Date", columns="Office Name", values="D+0 Delivery %").reset_index()
-    preview["_sort"] = pd.to_datetime(preview["Date"], format="%d-%m-%Y")
-    preview = preview.sort_values("_sort").drop(columns="_sort")
-    # Match the workbook's period-total row in the on-screen preview.
-    totals = preview.drop(columns=["Date"]).copy()
+    part = grouped[grouped["Division Name"].eq(selected_division)].copy()
+    sort_ascending = selected_metric in ("D+0 Redirection %", "D+0 Return %")
+    dates, offices, pivot, rates = d0_datewise_metric_view(part, selected_metric, sort_ascending)
+    preview = pivot.reindex(index=dates, columns=offices).reset_index()
+    preview = preview.rename(columns={"Report Date": "Date"})
+    preview["Date"] = preview["Date"].map(lambda d: d.strftime("%d-%m-%Y"))
+    for office in offices:
+        preview[office] = preview[office].map(lambda x: f"{x:.2%}" if pd.notna(x) else "—")
     total_row = {"Date": "Total"}
-    office_totals = grouped[grouped["Division Name"].eq(selected_division)].groupby("Office Name")[["Received", "D0 Delivered"]].sum()
-    for office in preview.columns.drop("Date"):
-        rec = float(office_totals.at[office, "Received"]) if office in office_totals.index else 0.0
-        delivered = float(office_totals.at[office, "D0 Delivered"]) if office in office_totals.index else 0.0
-        total_row[office] = f"{delivered / rec:.2%}" if rec else "—"
+    total_row.update({office: f"{rates[office]:.2%}" if rates[office] is not None else "—" for office in offices})
     preview = pd.concat([preview, pd.DataFrame([total_row])], ignore_index=True)
-    st.subheader(selected_division)
+    st.subheader(f"{selected_division} — {selected_metric}")
     st.dataframe(preview, use_container_width=True, hide_index=True)
 
 
