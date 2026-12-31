@@ -4697,7 +4697,9 @@ def d0_datewise_workbook(grouped):
             heading_text = CellRichText(
                 TextBlock(normal_run, "D+0 "),
                 TextBlock(red_run, metric_word),
-                TextBlock(normal_run, f" Performance of Delivery Centers in {division} for the period from"),
+                TextBlock(normal_run, " Performance of Delivery Centers in "),
+                TextBlock(red_run, str(division)),
+                TextBlock(normal_run, " for the period from"),
             )
             cell = ws.cell(row, 1, heading_text)
             cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
