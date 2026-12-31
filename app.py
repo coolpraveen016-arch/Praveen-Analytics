@@ -2910,44 +2910,6 @@ def page_hq(st):
     st.download_button("Download HQ D+0 Reports (Master Excel Workbook)", data,
                        "HQ_D0_Multi_Period_Reports.xlsx" if multi else "HQ_D0_Reports.xlsx", XLSX, type="primary")
     st.caption(f"{len(previews)} sheets in the Excel.")
-    pairs = hq_ppt_pairs(P, dates)
-    if pairs and st.checkbox("Also create PowerPoint slides (Delivery + Return & Redirection)", key="hq_ppt"):
-        c1, c2, c3 = st.columns(3)
-        pick_cmp = c1.selectbox("Slides compare", list(pairs), key="hq_ppt_cmp")
-        ppt_level = c2.selectbox("Slides level", list(PPT_LEVELS), key="hq_ppt_lv")
-        words = c3.text_input("Title wording", "Week on Week Comparison", key="hq_ppt_words")
-        c4, c5, c6 = st.columns(3)
-        bm_d = c4.text_input("Delivery benchmark % (optional)", "", key="hq_ppt_bd")
-        bm_r = c5.text_input("Return + Redirection benchmark % (optional)", "", key="hq_ppt_br")
-        order = c6.selectbox("Row order", ["Best first (as in the sample)", "Worst first"], key="hq_ppt_ord")
-        c7, c8, _ = st.columns(3)
-        rows_per = int(c7.number_input("Rows per slide", min_value=5, max_value=30, value=18, key="hq_ppt_rows"))
-        max_rows = int(c8.number_input("Max rows per table (0 = all)", min_value=0, max_value=5000, value=0,
-                                       key="hq_ppt_max"))
-        fsig = tuple((k, name, getattr(f, "name", ""), getattr(f, "size", 0))
-                     for k in (1, 2, 3) for name, f in files[k].items() if f)
-        sig = repr((pick_cmp, ppt_level, words, bm_d, bm_r, order, rows_per, max_rows, fsig, sorted(dates.items())))
-        if st.button("Create PowerPoint slides", key="hq_ppt_btn"):
-            try:
-                early, later, ra, rb = pairs[pick_cmp]
-                with st.spinner("Creating the slides..."):
-                    ppt, pnotes, nslides = make_hq_ppt(early, later, (ra, rb), PPT_LEVELS[ppt_level], words,
-                                                       (bench_val(bm_d), bench_val(bm_r)), rows_per, max_rows,
-                                                       order.startswith("Worst"))
-                st.session_state["hq_ppt_res"] = (sig, ppt, pnotes, nslides)
-            except ImportError:
-                st.error("PowerPoint needs the python-pptx package: add a line 'python-pptx' to requirements.txt on "
-                         "GitHub, then reboot the app.")
-            except Exception as e:
-                st.error(f"Could not make the slides: {e}")
-        res = st.session_state.get("hq_ppt_res")
-        if res and res[0] == sig:
-            for n in res[2]:
-                st.warning(n)
-            st.download_button(f"Download PowerPoint slides ({res[3]} slides)", res[1], "HQ_D0_Slides.pptx",
-                               "application/vnd.openxmlformats-officedocument.presentationml.presentation")
-        elif res:
-            st.info("Settings or files changed - press 'Create PowerPoint slides' again.")
     if len(previews) > 6:
         pick = st.selectbox("Preview sheet", list(previews))
         views = [(st.container(), previews[pick])]
@@ -3324,46 +3286,6 @@ def page_2448(st):
         st.warning(n)
     st.download_button("Download 24/48 Reports (Excel)", data, "24_48_Reports.xlsx", XLSX, type="primary")
     st.caption(f"{len(previews)} sheets in the Excel.")
-    if P[1] and P[2] and st.checkbox("Also create PowerPoint slides (one per product type)", key="dd24_ppt"):
-        c1, c2, c3 = st.columns(3)
-        ppt_level = c1.selectbox("Slides level", list(PPT_LEVELS), key="dd24_ppt_lv")
-        words = c2.text_input("Title wording", "Week on Week Comparison", key="dd24_ppt_words")
-        bench = c3.text_input("Benchmark % (optional)", "90", key="dd24_ppt_bm")
-        c4, c5, c6 = st.columns(3)
-        total_label = c4.text_input("Total row label", "Total HQR", key="dd24_ppt_tot")
-        rows_per = int(c5.number_input("Rows per slide", min_value=5, max_value=30, value=15, key="dd24_ppt_rows"))
-        max_rows = int(c6.number_input("Max rows per table (0 = all)", min_value=0, max_value=5000, value=0,
-                                       key="dd24_ppt_max"))
-        c7, c8 = st.columns(2)
-        worst = c7.selectbox("Row order", ["Best first (as in the sample)", "Worst first"], key="dd24_ppt_ord")
-        logo_f = c8.file_uploader("Logo for the top right (optional)", type=["png", "jpg", "jpeg"], key="dd24_ppt_logo")
-        logo = logo_f.getvalue() if logo_f else None
-        recv = base != "Invoiced"
-        fsig = tuple((k, name, getattr(f, "name", ""), getattr(f, "size", 0))
-                     for k in (1, 2) for name, f in files[k].items() if f)
-        sig = repr((ppt_level, words, bench, total_label, rows_per, max_rows, worst, recv, len(logo or b""),
-                    sorted(types or []), fsig, sorted(dates.items())))
-        if st.button("Create PowerPoint slides", key="dd24_ppt_btn"):
-            try:
-                txt = lambda k: f"{dates[k][0]:%d.%m.%Y} - {dates[k][1]:%d.%m.%Y}"
-                with st.spinner("Creating the slides..."):
-                    ppt, pnotes, nslides = make_2448_ppt(P[1], P[2], (txt(1), txt(2)), PPT_LEVELS[ppt_level], words,
-                                                         bench_val(bench) or "", total_label, recv, rows_per, max_rows,
-                                                         worst.startswith("Worst"), logo)
-                st.session_state["dd24_ppt_res"] = (sig, ppt, pnotes, nslides)
-            except ImportError:
-                st.error("PowerPoint needs the python-pptx package: add a line 'python-pptx' to requirements.txt on "
-                         "GitHub, then reboot the app.")
-            except Exception as e:
-                st.error(f"Could not make the slides: {e}")
-        res = st.session_state.get("dd24_ppt_res")
-        if res and res[0] == sig:
-            for n in res[2]:
-                st.warning(n)
-            st.download_button(f"Download PowerPoint slides ({res[3]} slides)", res[1], "24_48_Slides.pptx",
-                               "application/vnd.openxmlformats-officedocument.presentationml.presentation")
-        elif res:
-            st.info("Settings or files changed - press 'Create PowerPoint slides' again.")
     if len(previews) > 6:
         pick = st.selectbox("Preview sheet", list(previews))
         views = [(st.container(), previews[pick])]
@@ -3554,54 +3476,6 @@ def page_nd(st):
     c1.download_button("Download Brief Excel", brief, "NDC_DC_D0_Reports_Brief.xlsx", XLSX, type="primary")
     c2.download_button("Download Detailed Excel", detailed, "NDC_DC_D0_Reports_Detailed.xlsx", XLSX, type="primary")
     st.caption(f"{len(pv_b)} sheets in each Excel.")
-
-    pairs = nd_pairs(A, dates)
-    if pairs and st.checkbox("Create PowerPoint slides (comparison)", key="nd_ppt"):
-        c1, c2 = st.columns(2)
-        pick_cmp = c1.selectbox("Slides compare", list(pairs), key="nd_ppt_cmp")
-        words = c2.text_input("Title wording", "Week on Week Comparison", key="nd_ppt_words")
-        groups = st.multiselect("Slides for", ND_SLIDE_ORDER, default=["DCs", "NDCs", "24 DCs", "24 NDCs"],
-                                format_func=lambda g: ND_SLIDE[g], key="nd_ppt_groups")
-        st.caption("Benchmarks shown at the top right of the slides (leave blank for no benchmark box):")
-        bench_in = {}
-        for g in ND_SLIDE_ORDER:
-            cc = st.columns([2, 1, 1])
-            cc[0].markdown(f"**{ND_SLIDE[g]}**")
-            bd = cc[1].text_input("Delivery %", ND_BENCH[g][0], key=f"nd_bd_{g}", label_visibility="collapsed",
-                                  placeholder="Delivery %")
-            br = cc[2].text_input("Return + Redirection %", ND_BENCH[g][1], key=f"nd_br_{g}",
-                                  label_visibility="collapsed", placeholder="Return + Redirection %")
-            bench_in[g] = (bd, br)
-        c3, c4, c5 = st.columns(3)
-        worst = c3.selectbox("Row order", ["Best first (as in the sample)", "Worst first"], key="nd_ppt_ord")
-        rows_per = int(c4.number_input("Rows per slide", min_value=5, max_value=30, value=18, key="nd_ppt_rows"))
-        max_rows = int(c5.number_input("Max rows per table (0 = all)", min_value=0, max_value=5000, value=0,
-                                       key="nd_ppt_max"))
-        fsig = tuple((k, name, getattr(f, "name", ""), getattr(f, "size", 0))
-                     for k in (1, 2, 3) for name, f in files[k].items() if f)
-        sig = repr((pick_cmp, words, groups, sorted(bench_in.items()), worst, rows_per, max_rows, fsig,
-                    sorted(dates.items())))
-        if st.button("Create PowerPoint slides", key="nd_ppt_btn"):
-            try:
-                early, later, ra, rb = pairs[pick_cmp]
-                bench = {g: (bench_val(a), bench_val(b)) for g, (a, b) in bench_in.items()}
-                with st.spinner("Creating the slides..."):
-                    ppt, pnotes, nslides = make_nd_ppt(early, later, (ra, rb), words, groups, bench, rows_per,
-                                                       max_rows, worst.startswith("Worst"))
-                st.session_state["nd_ppt_res"] = (sig, ppt, pnotes, nslides)
-            except ImportError:
-                st.error("PowerPoint needs the python-pptx package: add a line 'python-pptx' to requirements.txt on "
-                         "GitHub, then reboot the app.")
-            except Exception as e:
-                st.error(f"Could not make the slides: {e}")
-        res = st.session_state.get("nd_ppt_res")
-        if res and res[0] == sig:
-            for n in res[2]:
-                st.warning(n)
-            st.download_button(f"Download PowerPoint slides ({res[3]} slides)", res[1], "NDC_DC_Slides.pptx",
-                               "application/vnd.openxmlformats-officedocument.presentationml.presentation")
-        elif res:
-            st.info("Settings or files changed - press 'Create PowerPoint slides' again.")
 
     tper = nd_text_periods(A, dates)
     if tper:
@@ -4862,12 +4736,17 @@ def d0_datewise_pdf(grouped):
     Each office cell contains Delivery / Redirection / Return percentages for the date.
     Redirection and return office order is available in the Excel's separate tables.
     """
-    from reportlab.lib import colors
-    from reportlab.lib.enums import TA_CENTER
-    from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-    from reportlab.lib.units import mm
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, PageBreak
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.enums import TA_CENTER
+        from reportlab.lib.pagesizes import A4, landscape
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+        from reportlab.lib.units import mm
+        from reportlab.platypus import SimpleDocTemplate, Paragraph, Table, TableStyle, PageBreak
+    except ImportError:
+        # Streamlit deployments sometimes do not install updated requirements.txt.
+        # Keep PDF downloads working with a small built-in PDF writer (no extra package).
+        return d0_datewise_pdf_native(grouped)
 
     buffer = io.BytesIO()
     page_size = landscape(A4)
@@ -4939,6 +4818,131 @@ def d0_datewise_pdf(grouped):
             story.append(PageBreak())
     doc.build(story)
     return buffer.getvalue()
+
+
+
+def d0_datewise_pdf_native(grouped):
+    """Dependency-free PDF fallback: landscape A4, exactly one page per division."""
+    page_w, page_h = 842.0, 595.0  # A4 landscape, points
+    margin = 22.0
+    objects = []
+    page_ids = []
+    font_obj = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    font_bold_obj = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"
+
+    def pdf_escape(value):
+        value = str(value).encode("latin-1", "replace").decode("latin-1")
+        return value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+    def text_cmd(x, y, value, size=6, bold=False):
+        font = "F2" if bold else "F1"
+        return f"BT /{font} {size:.2f} Tf 1 0 0 1 {x:.2f} {y:.2f} Tm ({pdf_escape(value)}) Tj ET\n"
+
+    divisions = sorted(grouped["Division Name"].dropna().unique(), key=lambda x: str(x).casefold())
+    min_date, max_date = grouped["Report Date"].min(), grouped["Report Date"].max()
+    for division in divisions:
+        part = grouped[grouped["Division Name"].eq(division)].copy()
+        dates = sorted(part["Report Date"].dropna().unique())
+        offices = sorted(part["Office Name"].dropna().unique(), key=lambda x: str(x).casefold())
+        date_w = 58.0
+        usable_w = page_w - 2 * margin - date_w
+        col_w = usable_w / max(len(offices), 1)
+        # Reserve enough vertical space for all dates and a weighted Total row.
+        top = page_h - 34
+        header_h = 35
+        row_h = min(14.0, max(8.0, (top - 70 - header_h) / (len(dates) + 1)))
+        fs = max(3.2, min(7.0, col_w / 8.0))
+        cmds = ["0 0 0 RG 0 0 0 rg 0.45 w\n"]
+        cmds.append(text_cmd(page_w / 2 - 34, page_h - 18, "ANNEXURE-I", 11, True))
+        title = f"D+0 Performance of Delivery, Redirection and Return Centers in {division}"
+        title_fs = min(10.0, max(6.0, 760.0 / max(len(title), 1)))
+        cmds.append(text_cmd(max(margin, (page_w - len(title) * title_fs * .48) / 2), page_h - 34, title, title_fs, True))
+        period = f"{min_date:%d.%m.%Y} to {max_date:%d.%m.%Y}"
+        cmds.append(text_cmd(page_w / 2 - len(period) * 3, page_h - 47, period, 7, True))
+
+        x_positions = [margin, margin + date_w]
+        for _ in offices:
+            x_positions.append(x_positions[-1] + col_w)
+        table_top = page_h - 58
+        table_bottom = table_top - header_h - row_h * (len(dates) + 1)
+        # Header background and grid.
+        cmds.append(f"0.85 0.91 0.96 rg {margin:.2f} {table_top-header_h:.2f} {page_w-2*margin:.2f} {header_h:.2f} re f\n")
+        cmds.append("0 0 0 rg 0 0 0 RG\n")
+        cmds.append(f"0 0 0 RG 0.35 w {margin:.2f} {table_bottom:.2f} m {page_w-margin:.2f} {table_bottom:.2f} l S\n")
+        for x in x_positions:
+            cmds.append(f"{x:.2f} {table_bottom:.2f} m {x:.2f} {table_top:.2f} l S\n")
+        cmds.append(f"{page_w-margin:.2f} {table_bottom:.2f} m {page_w-margin:.2f} {table_top:.2f} l S\n")
+        cmds.append(text_cmd(margin + 4, table_top - 20, "Date", 7, True))
+        for i, office in enumerate(offices):
+            x = x_positions[i+1]
+            name = str(office)
+            # Fit long office names to the column; wrap to two compact lines.
+            max_chars = max(5, int(col_w / max(fs * .52, 1)))
+            chunks = [name[j:j+max_chars] for j in range(0, len(name), max_chars)][:3]
+            for line_no, chunk in enumerate(chunks):
+                tw = len(chunk) * fs * .48
+                cmds.append(text_cmd(x + max(1, (col_w-tw)/2), table_top - 12 - line_no*8, chunk, fs, True))
+        # Date rows and three metrics per office in each cell.
+        y = table_top - header_h
+        for d in dates:
+            y_next = y - row_h
+            cmds.append(f"{margin:.2f} {y_next:.2f} m {page_w-margin:.2f} {y_next:.2f} l S\n")
+            cmds.append(text_cmd(margin + 3, y_next + row_h*.32, d.strftime("%d-%m-%Y"), 6, False))
+            daily = part[part["Report Date"].eq(d)].groupby("Office Name")[["Received", "D0 Delivered", "D0 Redirected", "D0 Returned"]].sum()
+            for i, office in enumerate(offices):
+                rec = float(daily.at[office, "Received"]) if office in daily.index else 0.0
+                vals = []
+                for col in ("D0 Delivered", "D0 Redirected", "D0 Returned"):
+                    cnt = float(daily.at[office, col]) if office in daily.index else 0.0
+                    vals.append(f"{cnt/rec:.1%}" if rec else "—")
+                label = f"D {vals[0]}  R {vals[1]}  Rt {vals[2]}"
+                cell_fs = max(3.0, min(fs, col_w * 0.85 / max(len(label)*.5, 1)))
+                cmds.append(text_cmd(x_positions[i+1] + 1.5, y_next + row_h*.32, label, cell_fs, False))
+            y = y_next
+        # Weighted period totals.
+        y_next = y - row_h
+        cmds.append(f"0.85 0.93 0.85 rg {margin:.2f} {y_next:.2f} {page_w-2*margin:.2f} {row_h:.2f} re f\n")
+        cmds.append("0 0 0 rg 0 0 0 RG\n")
+        cmds.append(f"0 0 0 RG 0.35 w {margin:.2f} {y_next:.2f} m {page_w-margin:.2f} {y_next:.2f} l S\n")
+        cmds.append(text_cmd(margin + 3, y_next + row_h*.32, "Total", 6.5, True))
+        totals = part.groupby("Office Name")[["Received", "D0 Delivered", "D0 Redirected", "D0 Returned"]].sum()
+        for i, office in enumerate(offices):
+            rec = float(totals.at[office, "Received"]) if office in totals.index else 0.0
+            vals = []
+            for col in ("D0 Delivered", "D0 Redirected", "D0 Returned"):
+                cnt = float(totals.at[office, col]) if office in totals.index else 0.0
+                vals.append(f"{cnt/rec:.1%}" if rec else "—")
+            label = f"D {vals[0]}  R {vals[1]}  Rt {vals[2]}"
+            cell_fs = max(3.0, min(fs, col_w * 0.85 / max(len(label)*.5, 1)))
+            cmds.append(text_cmd(x_positions[i+1] + 1.5, y_next + row_h*.32, label, cell_fs, True))
+        content = "".join(cmds).encode("latin-1", "replace")
+        objects.append(("stream", content))
+        page_ids.append(len(objects) - 1)
+
+    # Assemble a small valid PDF with one page per division.
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", None, font_obj, font_bold_obj]
+    page_refs = []
+    for content_index, (kind, content) in enumerate(objects):
+        content_obj_id = len(objs) + 1
+        objs.append(b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream")
+        page_obj_id = len(objs) + 1
+        page_refs.append(f"{page_obj_id} 0 R")
+        objs.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w:.0f} {page_h:.0f}] "
+            f"/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {content_obj_id} 0 R >>".encode()
+        )
+    objs[1] = ("<< /Type /Pages /Kids [" + " ".join(page_refs) + f"] /Count {len(page_refs)} >>").encode()
+    out = bytearray(b"%PDF-1.4\n% D0 Datewise report\n")
+    offsets = [0]
+    for i, obj in enumerate(objs, 1):
+        offsets.append(len(out))
+        out.extend(f"{i} 0 obj\n".encode() + obj + b"\nendobj\n")
+    xref = len(out)
+    out.extend(f"xref\n0 {len(objs)+1}\n0000000000 65535 f \n".encode())
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode())
+    out.extend(f"trailer\n<< /Size {len(objs)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode())
+    return bytes(out)
 
 
 def page_d0_datewise(st):
