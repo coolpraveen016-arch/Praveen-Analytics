@@ -2620,6 +2620,174 @@ def page_ndc_dc(st):
             df_show(tab, df.style.format(fmt))
 
 
+def read_day_hierarchy(f):
+    """Read a D+0 raw export while retaining Division, Sub Division and Office hierarchy."""
+    data = io.BytesIO(f.getvalue())
+    df = pd.read_csv(data) if f.name.lower().endswith(".csv") else pd.read_excel(data)
+    required = ["Division Name", "Office Name", "Received", "D0 Redirected"]
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        raise ValueError(f"{f.name}: missing required columns: {', '.join(missing)}")
+    for c in ("Sub Division Name", "office_id", "Office Type", "Same Day Invoiced"):
+        if c not in df.columns:
+            df[c] = "" if c != "Same Day Invoiced" else 0
+    for c in ("Received", "D0 Redirected", "Same Day Invoiced"):
+        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
+    for c in ("Division Name", "Sub Division Name", "Office Name"):
+        df[c] = df[c].fillna("").astype(str).str.split().str.join(" ")
+    df["office_id"] = df["office_id"].fillna("").astype(str)
+    # A source can contain multiple product/customer rows for one office; combine them.
+    group_cols = ["Division Name", "Sub Division Name", "office_id", "Office Name"]
+    g = df.groupby(group_cols, sort=False, dropna=False)[["Received", "D0 Redirected", "Same Day Invoiced"]].sum().reset_index()
+    out = []
+    for r in g.to_dict("records"):
+        office = r["Office Name"]
+        if not office:
+            continue
+        ident = r["office_id"] or "|".join([r["Division Name"], r["Sub Division Name"], office])
+        out.append({"id": ident, "div": r["Division Name"], "sub": r["Sub Division Name"],
+                    "office": office, "received": float(r["Received"]),
+                    "redirected": float(r["D0 Redirected"]), "invoiced": float(r["Same Day Invoiced"])})
+    if not out:
+        raise ValueError(f"{f.name}: no office rows found.")
+    return out
+
+
+REDIR_LEVELS = {"Division-wise": "Division", "Sub Division-wise": "Sub Division", "Office-wise": "Office"}
+REDIR_SORTS = ["% Inc/Dec", "Later date - Redirection %", "Earlier date - Redirection %",
+               "Division Name (A-Z)", "Sub Division / Office Name (A-Z)",
+               "Earlier date - Received", "Later date - Received",
+               "Earlier date - Redirected", "Later date - Redirected"]
+
+
+def aggregate_redirection(rows, level):
+    """Aggregate raw office rows at Division, Sub Division or Office level."""
+    out = {}
+    for r in rows:
+        if level == "Division":
+            key = (r["div"],)
+            labels = (r["div"], "")
+        elif level == "Sub Division":
+            key = (r["div"], r["sub"] or f"{r['div']} (no sub division)")
+            labels = (r["div"], key[1])
+        else:
+            key = (r["div"], r["sub"], r["id"])
+            labels = (r["div"], r["office"])
+        if key not in out:
+            out[key] = {"division": labels[0], "label": labels[1], "received": 0.0, "redirected": 0.0}
+        out[key]["received"] += r["received"]
+        out[key]["redirected"] += r["redirected"]
+    return out
+
+
+def make_redirection_level_rows(p1, p2, level, sort_by, descending):
+    a, b = aggregate_redirection(p1, level), aggregate_redirection(p2, level)
+    keys = list(dict.fromkeys(list(a) + list(b)))
+    rows = []
+    for key in keys:
+        x, y = a.get(key, {}), b.get(key, {})
+        division = (x or y).get("division", "")
+        label = (x or y).get("label", "")
+        r1, d1 = x.get("received", 0.0), x.get("redirected", 0.0)
+        r2, d2 = y.get("received", 0.0), y.get("redirected", 0.0)
+        p1_pct, p2_pct = sd(d1, r1), sd(d2, r2)
+        rows.append({"key": key, "division": division, "label": label,
+                     "r1": r1, "d1": d1, "p1": p1_pct,
+                     "r2": r2, "d2": d2, "p2": p2_pct, "change": p2_pct-p1_pct})
+    sort_map = {
+        "% Inc/Dec": lambda r: r["change"],
+        "Later date - Redirection %": lambda r: r["p2"],
+        "Earlier date - Redirection %": lambda r: r["p1"],
+        "Division Name (A-Z)": lambda r: r["division"].lower(),
+        "Sub Division / Office Name (A-Z)": lambda r: r["label"].lower(),
+        "Earlier date - Received": lambda r: r["r1"],
+        "Later date - Received": lambda r: r["r2"],
+        "Earlier date - Redirected": lambda r: r["d1"],
+        "Later date - Redirected": lambda r: r["d2"],
+    }
+    rows.sort(key=sort_map.get(sort_by, lambda r: r["change"]), reverse=descending)
+    totals = {k: sum(r[k] for r in rows) for k in ("r1", "d1", "r2", "d2")}
+    totals["p1"] = sd(totals["d1"], totals["r1"])
+    totals["p2"] = sd(totals["d2"], totals["r2"])
+    totals["change"] = totals["p2"] - totals["p1"]
+    return rows, totals
+
+
+def redirection_preview_table(rows, total, level):
+    name_head = "Sub Division Name" if level == "Sub Division" else "Office Name" if level == "Office" else None
+    cols = ["S.No.", "Division Name"] + ([name_head] if name_head else []) + [
+        "Earlier Received", "Earlier Redirected", "Earlier Redirection %",
+        "Later Received", "Later Redirected", "Later Redirection %", "% Inc/Dec"]
+    table = []
+    for i, r in enumerate(rows, 1):
+        base = [i, r["division"]]
+        if name_head:
+            base.append(r["label"])
+        table.append(base + [r["r1"], r["d1"], r["p1"], r["r2"], r["d2"], r["p2"], r["change"]])
+    base = ["", "Total"]
+    if name_head:
+        base.append("HQR")
+    table.append(base + [total["r1"], total["d1"], total["p1"], total["r2"], total["d2"], total["p2"], total["change"]])
+    return cols, table
+
+
+def write_redirection_level_sheet(ws, title, d1, d2, level, rows, total):
+    cols, table = redirection_preview_table(rows, total, level)
+    label_count = 2 if level == "Division" else 3
+    n = 3  # Received, Redirected, Redirection % per date
+    c1, c2, cchange = label_count + 1, label_count + 1 + n, label_count + 1 + 2*n
+    def put(r, c, value, fill=None, bold=False, color=None, fmt=None, size=11):
+        cell = ws.cell(r, c, value)
+        cell.border = BOX
+        cell.font = Font(name="Calibri", size=size, bold=bold, color=color)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        if fill: cell.fill = fill
+        if fmt: cell.number_format = fmt
+    put(1, 1, title, bold=True, size=18)
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=label_count)
+    put(1, c1, f"{d1:%d.%m.%Y}", BLUE, True, size=16)
+    ws.merge_cells(start_row=1, start_column=c1, end_row=1, end_column=c1+n-1)
+    put(1, c2, f"{d2:%d.%m.%Y}", CREAM, True, size=16)
+    ws.merge_cells(start_row=1, start_column=c2, end_row=1, end_column=c2+n-1)
+    put(1, cchange, "", GOOD)
+    for j, h in enumerate(cols[:label_count], 1):
+        put(2, j, h, YELLOW, True)
+    metric_heads = ["Received", "Redirected", "Redirection %"]
+    for base, fill in ((c1, BLUE), (c2, CREAM)):
+        for j, h in enumerate(metric_heads): put(2, base+j, h, fill, True)
+    put(2, cchange, "% Inc/Dec", BAD, True, color="C00000")
+    for i, row in enumerate(table, 3):
+        is_total = i == len(table) + 2
+        for j, value in enumerate(row, 1):
+            fill = YELLOW if is_total else (BLUE if c1 <= j < c2 else CREAM if c2 <= j < cchange else None)
+            fmt = "0.00%" if j in (c1+2, c2+2, cchange) else ("#,##0" if j >= c1 else None)
+            color = None
+            if j == cchange:
+                fill, color = ((GOOD, "006100") if value < 0 else (BAD, "9C0006") if value > 0 else (fill, None))
+            put(i, j, value, fill, is_total, color, fmt)
+    ws.row_dimensions[1].height, ws.row_dimensions[2].height = 34, 32
+    ws.column_dimensions["A"].width = 8
+    ws.column_dimensions["B"].width = 26
+    if label_count == 3: ws.column_dimensions["C"].width = 30
+    for col in range(label_count+1, cchange+1): ws.column_dimensions[L(col)].width = 16
+    ws.freeze_panes = f"{L(label_count+1)}3"
+    ws.sheet_view.showGridLines = False
+
+
+def redirection_level_workbook(title, d1, d2, all_rows1, all_rows2, levels, sort_by, descending):
+    wb = Workbook()
+    wb.remove(wb.active)
+    previews = {}
+    for level in levels:
+        rows, total = make_redirection_level_rows(all_rows1, all_rows2, level, sort_by, descending)
+        sheet_name = {"Division": "Division-wise", "Sub Division": "Sub Division-wise", "Office": "Office-wise"}[level]
+        ws = wb.create_sheet(sheet_name)
+        write_redirection_level_sheet(ws, title, d1, d2, level, rows, total)
+        cols, table = redirection_preview_table(rows, total, level)
+        previews[sheet_name] = pd.DataFrame(table, columns=cols)
+    return to_bytes(wb), previews
+
+
 def page_day(st):
     sb = st.sidebar
     sb.divider()
@@ -2639,19 +2807,56 @@ def page_day(st):
         text = sb.text_area("Offices (one per line - edit to change the list)", "\n".join(OFFICES_26),
                             height=320, key="dd_list")
         names = [x.strip() for x in text.splitlines() if x.strip()]
-    fmt = sb.selectbox("Report format", FORMATS, index=1 if is_list else 0)       # follows the office choice
-    sort_by = sb.selectbox("Sort rows by", MISSENT_SORT if fmt == FORMATS[1] else DAY_SORT)   # default: later date's %
-    order = sb.radio("Order", ORDERS, index=1, key="dd_order")
+    fmt = sb.selectbox("Report format", FORMATS, index=1 if is_list else 0, key="dd_format")
+    selected_levels = ["Office"]
+    if fmt == FORMATS[0]:
+        chosen = sb.multiselect("Report level", list(REDIR_LEVELS), default=["Office-wise"], key="dd_redir_levels")
+        selected_levels = [REDIR_LEVELS[x] for x in REDIR_LEVELS if x in chosen]
+    sort_by = sb.selectbox("Sort rows by", REDIR_SORTS if fmt == FORMATS[0] else MISSENT_SORT,
+                           index=0 if fmt == FORMATS[0] else 0, key="dd_sort")
+    order = sb.radio("Order", ORDERS, index=0 if fmt == FORMATS[0] else 1, key="dd_order")
     title = sb.text_input("Report title", "Speed Post Document", key="dd_title")
     st.title("Day-wise Comparison - Redirection / Missent")
-    st.info("Upload the full all-offices file of the **earlier date** and of the **later date** (same product, "
-            "e.g. Speed Letter). Choose the offices (DCs, NDCs, NDCs + DCs, or the list of 26 offices) and the "
-            "format: **Redirection** (% on Received, Summary + Detailed sheets) or "
-            "**Missent** (% on Same Day Invoiced, one sheet). Rows are sorted by the later date's Redirection % "
-            "(highest first); change **Sort rows by** and **Order** in the sidebar to sort by any column.")
+    st.info("Upload the full all-offices raw file for the **earlier date** and the **later date** (same product). "
+            "Choose DCs, NDCs, NDCs + DCs, or the custom office list. For Redirection, select Division-wise, "
+            "Sub Division-wise and/or Office-wise output. Each date is shown as its own column group with "
+            "Received, Redirected and Redirection %. The % Inc/Dec column is later date minus earlier date; "
+            "a decrease is highlighted green and an increase red. Excel sheets are generated at each selected level.")
     if not (f1 and f2):
         return
     try:
+        if fmt == FORMATS[0]:
+            raw1, raw2 = read_day_hierarchy(f1), read_day_hierarchy(f2)
+            if is_list:
+                wanted = {okey(n) for n in names}
+                raw1 = [r for r in raw1 if okey(r["office"]) in wanted]
+                raw2 = [r for r in raw2 if okey(r["office"]) in wanted]
+            else:
+                rx = GROUPS[grp]
+                raw1 = [r for r in raw1 if rx.search(r["office"])]
+                raw2 = [r for r in raw2 if rx.search(r["office"])]
+            if not raw1 or not raw2:
+                raise ValueError("No matching offices were found in one of the uploaded files. Check the office selection.")
+            if not selected_levels:
+                st.warning("Select at least one report level.")
+                return
+            data, previews = redirection_level_workbook(title, d1, d2, raw1, raw2, selected_levels, sort_by,
+                                                        order == ORDERS[1])
+            st.caption(f"{len(raw1)} earlier-date office records and {len(raw2)} later-date office records; "
+                       f"{len(previews)} report sheet(s).")
+            st.download_button("Download Redirection Comparison (Excel)", data,
+                               "Redirection_Comparison.xlsx", XLSX, type="primary")
+            if len(previews) > 1:
+                views = list(zip(st.tabs(list(previews)), previews.items()))
+            else:
+                views = [(st.container(), next(iter(previews.items())))]
+            for holder, (sheet_name, df) in views:
+                holder.subheader(sheet_name)
+                styled = df.style.format({c: "{:.2%}" for c in df.columns if "%" in c}, na_rep="")
+                df_show(holder, styled)
+            return
+
+        # Preserve the existing Missent comparison behaviour and its one-sheet output.
         o1, o2 = read_offices(f1)[0], read_offices(f2)[0]
         if is_list:
             (g1, m1), (g2, m2) = pick_list(o1, names), pick_list(o2, names)
@@ -2661,47 +2866,28 @@ def page_day(st):
             g1, g2, m1, m2 = pick_group(o1, GROUPS[grp]), pick_group(o2, GROUPS[grp]), [], []
             if not g1 or not g2:
                 raise ValueError("no matching offices found in one of the files")
-        if fmt == FORMATS[0]:
-            rows, total = day_compare(g1, g2, sort_by, order == ORDERS[1])
-        else:
-            mrows, mtotal = missent_rows(g1, g2, sort_by, order == ORDERS[1])
+        mrows, mtotal = missent_rows(g1, g2, sort_by, order == ORDERS[1])
     except Exception as e:
         st.error(f"Could not make the comparison: {e}")
         return
     for lab, miss in (("earlier", m1), ("later", m2)):
         if miss:
             st.warning(f"Not found in the {lab} date file (counted as zero): " + ", ".join(miss))
-    if not is_list:
-        for a, b, lab in ((g1, g2, "later"), (g2, g1, "earlier")):
-            miss = [a[k][0] for k in a if k not in b]
-            if miss:
-                st.warning(f"Not in the {lab} date file (counted as zero there): " + ", ".join(miss))
-    if fmt == FORMATS[1]:
-        lab1, lab2 = f"{d1:%d.%m.%Y}", f"{d2:%d.%m.%Y}"
-        st.caption(f"{len(mrows)} offices compared.")
-        st.download_button("Download Missent Comparison (Excel)",
-                           missent_workbook(f"Missent Comparison for {title}", lab1, lab2, mrows, mtotal),
-                           "Missent_Comparison.xlsx", XLSX, type="primary")
-        cols = (["S.no", "Office Name"] + [f"{lab} - {h}" for lab in (lab1, lab2)
-                                          for h in ("Same Day Invoiced", "D0 Redirected", "%Missent")]
-                + ["Increase/Decrease"])
-        table = [[i + 1, r[0]] + r[1] for i, r in enumerate(mrows)] + [["", "Total"] + mtotal[1]]
-        sty = pd.DataFrame(table, columns=cols).style.format(
-            {c: "{:.2%}" if ("%" in c or c == "Increase/Decrease") else "{:,.0f}" for c in cols[2:]})
-        mapper = getattr(sty, "map", None) or sty.applymap
-        sty = mapper(lambda v: "color: red" if v > 1e-9 else "color: green" if v < -1e-9 else "",
-                     subset=["Increase/Decrease"])
-        df_show(st, sty)
-        return
-    st.caption(f"{len(rows)} offices compared.")
-    st.download_button("Download Comparison Excel", day_workbook(title, d1, d2, rows, total),
-                       "Day_wise_Comparison.xlsx", XLSX, type="primary")
-    for tab, detailed in zip(st.tabs(["Summary", "Detailed"]), (False, True)):
-        heads, table = day_table(rows, total, detailed)
-        cols = (["S.No.", "Division Name", "Office Name"] + [f"{d1:%d.%m} {h}" for h in heads]
-                + [f"{d2:%d.%m} {h}" for h in heads] + ["% Inc/Dec"])
-        fmt_ = {c: "{:.2%}" if ("%" in c) else "{:,.0f}" for c in cols[3:]}
-        df_show(tab, pd.DataFrame(table, columns=cols).style.format(fmt_))
+    lab1, lab2 = f"{d1:%d.%m.%Y}", f"{d2:%d.%m.%Y}"
+    st.caption(f"{len(mrows)} offices compared.")
+    st.download_button("Download Missent Comparison (Excel)",
+                       missent_workbook(f"Missent Comparison for {title}", lab1, lab2, mrows, mtotal),
+                       "Missent_Comparison.xlsx", XLSX, type="primary")
+    cols = (["S.no", "Office Name"] + [f"{lab} - {h}" for lab in (lab1, lab2)
+                                      for h in ("Same Day Invoiced", "D0 Redirected", "%Missent")]
+            + ["Increase/Decrease"])
+    table = [[i + 1, r[0]] + r[1] for i, r in enumerate(mrows)] + [["", "Total"] + mtotal[1]]
+    sty = pd.DataFrame(table, columns=cols).style.format(
+        {c: "{:.2%}" if ("%" in c or c == "Increase/Decrease") else "{:,.0f}" for c in cols[2:]})
+    mapper = getattr(sty, "map", None) or sty.applymap
+    sty = mapper(lambda v: "color: red" if v > 1e-9 else "color: green" if v < -1e-9 else "",
+                 subset=["Increase/Decrease"])
+    df_show(st, sty)
 
 
 def hq_uploaders(sb, prefix, label, expanded=False):
