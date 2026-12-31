@@ -218,6 +218,7 @@ def make_office_reports(jobs, d1, d2):
 
 
 # ---------- 1c) Day-wise comparison (DCs / NDCs picked out of full all-offices files) ----------
+ALL_OFFICES = "All offices"
 GROUPS = {"DCs (DC / IDC)": re.compile(r"\bI?DC\b", re.I), "NDCs": re.compile(r"\bNDC\b", re.I),
           "NDCs + DCs": re.compile(r"\b(?:NDC|I?DC)\b", re.I)}
 TOTAL_LABEL = "HQR"
@@ -2801,8 +2802,8 @@ def page_day(st):
     f2 = sb.file_uploader("Later date file", type=["csv", "xlsx"], key="dd_f2")
     sb.divider()
     sb.header("Offices and Format")
-    grp = sb.selectbox("Offices to include", list(GROUPS) + [LIST_GROUP], key="dd_grp")
-    is_list, names = grp == LIST_GROUP, OFFICES_26
+    grp = sb.selectbox("Offices to include", [ALL_OFFICES] + list(GROUPS) + [LIST_GROUP], key="dd_grp")
+    is_all, is_list, names = grp == ALL_OFFICES, grp == LIST_GROUP, OFFICES_26
     if is_list:
         text = sb.text_area("Offices (one per line - edit to change the list)", "\n".join(OFFICES_26),
                             height=320, key="dd_list")
@@ -2818,7 +2819,7 @@ def page_day(st):
     title = sb.text_input("Report title", "Speed Post Document", key="dd_title")
     st.title("Day-wise Comparison - Redirection / Missent")
     st.info("Upload the full all-offices raw file for the **earlier date** and the **later date** (same product). "
-            "Choose DCs, NDCs, NDCs + DCs, or the custom office list. For Redirection, select Division-wise, "
+            "Choose All offices, DCs, NDCs, NDCs + DCs, or the custom office list. For Redirection, select Division-wise, "
             "Sub Division-wise and/or Office-wise output. Each date is shown as its own column group with "
             "Received, Redirected and Redirection %. The % Inc/Dec column is later date minus earlier date; "
             "a decrease is highlighted green and an increase red. Excel sheets are generated at each selected level.")
@@ -2831,7 +2832,7 @@ def page_day(st):
                 wanted = {okey(n) for n in names}
                 raw1 = [r for r in raw1 if okey(r["office"]) in wanted]
                 raw2 = [r for r in raw2 if okey(r["office"]) in wanted]
-            else:
+            elif not is_all:
                 rx = GROUPS[grp]
                 raw1 = [r for r in raw1 if rx.search(r["office"])]
                 raw2 = [r for r in raw2 if rx.search(r["office"])]
@@ -2862,6 +2863,12 @@ def page_day(st):
             (g1, m1), (g2, m2) = pick_list(o1, names), pick_list(o2, names)
             if not names or len(m1) == len(g1) or len(m2) == len(g2):
                 raise ValueError("none of the listed offices were found in one of the files")
+        elif is_all:
+            g1 = {" ".join(n.lower().split()): (n, dv, c) for n, dv, c in o1}
+            g2 = {" ".join(n.lower().split()): (n, dv, c) for n, dv, c in o2}
+            m1, m2 = [], []
+            if not g1 or not g2:
+                raise ValueError("no office records were found in one of the files")
         else:
             g1, g2, m1, m2 = pick_group(o1, GROUPS[grp]), pick_group(o2, GROUPS[grp]), [], []
             if not g1 or not g2:
