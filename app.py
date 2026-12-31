@@ -4654,6 +4654,11 @@ def d0_datewise_metric_view(part, metric_col, ascending=False):
 
 
 def d0_datewise_workbook(grouped):
+    # Rich-text runs let the metric word in each section heading use the
+    # red emphasis shown in the user's sample, while the rest stays black.
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    from openpyxl.cell.text import InlineFont
+
     wb = Workbook()
     wb.remove(wb.active)
     thin = Side(style="thin", color="000000")
@@ -4686,8 +4691,15 @@ def d0_datewise_workbook(grouped):
             end_col = len(offices) + 1
             end_letter = L(end_col)
             ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=end_col)
-            cell = ws.cell(row, 1, f"D+0 {title.replace(' Centers', '')} Performance of Delivery Centers in {division} for the period from")
-            cell.font = heading_font
+            metric_word = title.replace(" Centers", "")
+            normal_run = InlineFont(rFont="Times New Roman", sz=12, b=True, u="single", color="000000")
+            red_run = InlineFont(rFont="Times New Roman", sz=12, b=True, u="single", color="FF0000")
+            heading_text = CellRichText(
+                TextBlock(normal_run, "D+0 "),
+                TextBlock(red_run, metric_word),
+                TextBlock(normal_run, f" Performance of Delivery Centers in {division} for the period from"),
+            )
+            cell = ws.cell(row, 1, heading_text)
             cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
             ws.merge_cells(start_row=row + 1, start_column=1, end_row=row + 1, end_column=end_col)
             cell = ws.cell(row + 1, 1, f"{min_date:%d.%m.%Y} to {max_date:%d.%m.%Y}")
