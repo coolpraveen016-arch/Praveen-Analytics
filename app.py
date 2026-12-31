@@ -4571,19 +4571,39 @@ def page_24_circle_report(st):
 
 
 # ---------- D+0 Date-wise Division Reports ----------
-def d0_datewise_prepare(raw_bytes):
-    """Read raw D+0 CSV and calculate daily delivery, redirection and return rates."""
+def d0_datewise_read_upload(uploaded_file):
+    """Read one uploaded D+0 raw file (CSV or Excel) into a dataframe."""
+    raw_bytes = uploaded_file.getvalue() if hasattr(uploaded_file, "getvalue") else uploaded_file
+    filename = getattr(uploaded_file, "name", "").lower()
+    if filename.endswith((".xlsx", ".xlsm", ".xls")):
+        try:
+            return pd.read_excel(io.BytesIO(raw_bytes), sheet_name=0)
+        except Exception as exc:
+            raise ValueError(f"Could not read Excel file {getattr(uploaded_file, 'name', '')}: {exc}")
     try:
-        frame = pd.read_csv(io.BytesIO(raw_bytes), low_memory=False)
+        return pd.read_csv(io.BytesIO(raw_bytes), low_memory=False)
     except Exception:
-        frame = pd.read_csv(io.BytesIO(raw_bytes), encoding="latin1", low_memory=False)
+        return pd.read_csv(io.BytesIO(raw_bytes), encoding="latin1", low_memory=False)
+
+
+def d0_datewise_prepare(raw_files):
+    """Combine one or two raw D+0 CSV/Excel files and calculate daily performance rates."""
+    if not isinstance(raw_files, (list, tuple)):
+        raw_files = [raw_files]
+    frames = [d0_datewise_read_upload(item) for item in raw_files if item is not None]
+    if not frames:
+        raise ValueError("Upload at least one NDC or IDC raw data file.")
+    frame = pd.concat(frames, ignore_index=True, sort=False)
+    # Normalize accidental whitespace in column headings while retaining source values.
+    frame.columns = [str(c).strip() for c in frame.columns]
     required = [
         "Division Name", "Office Name", "receipt_date", "Received",
         "D0 Delivered", "D0 Redirected", "D0 Returned"
     ]
     missing = [c for c in required if c not in frame.columns]
     if missing:
-        raise ValueError("Missing required columns: " + ", ".join(missing))
+        raise ValueError("Missing required columns: " + ", ".join(missing) +
+                         ". Please check that the uploaded NDC and IDC files use the same raw D+0 column headings.")
     f = frame.copy()
     f["Division Name"] = f["Division Name"].fillna("").astype(str).str.strip()
     f["Office Name"] = f["Office Name"].fillna("").astype(str).str.strip()
@@ -4666,7 +4686,7 @@ def d0_datewise_workbook(grouped):
             end_col = len(offices) + 1
             end_letter = L(end_col)
             ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=end_col)
-            cell = ws.cell(row, 1, f"D+0 Performance of {title} in {division} for the period from")
+            cell = ws.cell(row, 1, f"D+0 {title.replace(' Centers', '')} Performance of Delivery Centers in {division} for the period from")
             cell.font = heading_font
             cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
             ws.merge_cells(start_row=row + 1, start_column=1, end_row=row + 1, end_column=end_col)
@@ -4948,19 +4968,26 @@ def d0_datewise_pdf_native(grouped):
 def page_d0_datewise(st):
     st.title("D+0 Date-wise Division Reports")
     st.info(
-        "Upload the raw D+0 CSV. The report creates three date-wise performance tables for each division: "
-        "Delivery, Redirection and Return. Delivery offices are alphabetical in the delivery table; "
-        "redirection and return tables are independently sorted from lowest to highest weighted period percentage. "
-        "Each percentage is calculated as the respective count divided by Received. Total is weighted "
-        "(period count divided by period Received), not a simple average of daily percentages."
+        "Upload the NDC raw Excel and IDC raw Excel separately. Either upload is optional, so you may "
+        "upload only one file when that is all you have; upload both to combine NDC and IDC data in one report. "
+        "CSV files are also accepted. The report creates three date-wise performance tables for each division: "
+        "D+0 Delivery, D+0 Redirection and D+0 Return. Delivery offices are alphabetical; Redirection and Return "
+        "offices are independently sorted from lowest to highest weighted period percentage. Each percentage is "
+        "calculated as the respective count divided by Received, and totals are weighted."
     )
-    uploaded = st.file_uploader(
-        "Upload raw D+0 data (CSV)", type=["csv"], key="d0_datewise_csv"
+    upload_col1, upload_col2 = st.columns(2)
+    ndc_upload = upload_col1.file_uploader(
+        "Upload NDC raw file (optional)", type=["xlsx", "xls", "xlsm", "csv"], key="d0_datewise_ndc_file"
     )
-    if not uploaded:
+    idc_upload = upload_col2.file_uploader(
+        "Upload IDC raw file (optional)", type=["xlsx", "xls", "xlsm", "csv"], key="d0_datewise_idc_file"
+    )
+    uploaded_files = [item for item in (ndc_upload, idc_upload) if item is not None]
+    if not uploaded_files:
+        st.caption("Upload at least one file to generate the report. You do not need to merge the NDC and IDC files manually.")
         return
     try:
-        grouped = d0_datewise_prepare(uploaded.getvalue())
+        grouped = d0_datewise_prepare(uploaded_files)
         output, divisions, start_date, end_date = d0_datewise_workbook(grouped)
         pdf_output = d0_datewise_pdf(grouped)
     except Exception as exc:
@@ -4982,7 +5009,8 @@ def page_d0_datewise(st):
         "application/pdf", key="d0_datewise_pdf_download"
     )
     st.caption(
-        "Excel: three separate sections per division. Redirection and Return offices are sorted low-to-high. "
+        "Excel: one sheet per division with three separately titled sections: D+0 Delivery Performance, "
+        "D+0 Redirection Performance and D+0 Return Performance. Redirection and Return offices are sorted low-to-high. "
         "PDF: one page per division, with all three percentages shown together for each office and date."
     )
     selected_division = st.selectbox(
