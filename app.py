@@ -2857,7 +2857,7 @@ def redirection_preview_table_3p(rows, total, level, period_labels):
 
 
 def write_redirection_level_sheet_3p(ws, title, period_dates, level, rows, total):
-    period_labels = [d.strftime("%b-%y") for d in period_dates]
+    period_labels = [d.strftime("%d.%m.%Y") for d in period_dates]
     cols, table = redirection_preview_table_3p(rows, total, level, period_labels)
     label_count = 2 if level == "Division" else 3
     n = 3
@@ -2875,7 +2875,7 @@ def write_redirection_level_sheet_3p(ws, title, period_dates, level, rows, total
     fills = [BLUE, CREAM, PatternFill("solid", fgColor="E2F0D9")]
     for idx, d in enumerate(period_dates):
         base = label_count + 1 + idx*n
-        put(1, base, d.strftime("%b-%y"), fills[idx], True, size=16)
+        put(1, base, d.strftime("%d.%m.%Y"), fills[idx], True, size=16)
         ws.merge_cells(start_row=1, start_column=base, end_row=1, end_column=base+n-1)
     put(1, change_col, "", GOOD)
     for j, h in enumerate(cols[:label_count], 1): put(2, j, h, YELLOW, True)
@@ -2909,7 +2909,7 @@ def redirection_level_workbook_3p(title, period_dates, period_rows, levels, sort
     wb = Workbook()
     wb.remove(wb.active)
     previews = {}
-    labels = [d.strftime("%b-%y") for d in period_dates]
+    labels = [d.strftime("%d.%m.%Y") for d in period_dates]
     for level in levels:
         rows, total = make_redirection_level_rows_3p(period_rows, level, sort_by, descending)
         sheet_name = {"Division": "Division-wise", "Sub Division": "Sub Division-wise", "Office": "Office-wise"}[level]
