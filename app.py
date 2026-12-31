@@ -2655,10 +2655,10 @@ def read_day_hierarchy(f):
 
 
 REDIR_LEVELS = {"Division-wise": "Division", "Sub Division-wise": "Sub Division", "Office-wise": "Office"}
-REDIR_SORTS = ["% Inc/Dec", "Later date - Redirection %", "Earlier date - Redirection %",
+REDIR_SORTS = ["% Inc/Dec", "Period 3 - Redirection %", "Period 2 - Redirection %",
                "Division Name (A-Z)", "Sub Division / Office Name (A-Z)",
-               "Earlier date - Received", "Later date - Received",
-               "Earlier date - Redirected", "Later date - Redirected"]
+               "Period 2 - Received", "Period 3 - Received",
+               "Period 2 - Redirected", "Period 3 - Redirected"]
 
 
 def aggregate_redirection(rows, level):
@@ -2789,17 +2789,149 @@ def redirection_level_workbook(title, d1, d2, all_rows1, all_rows2, levels, sort
     return to_bytes(wb), previews
 
 
+
+def make_redirection_level_rows_3p(period_rows, level, sort_by, descending):
+    """Aggregate up to three periods; Period 2 vs Period 3 drives Inc/Dec."""
+    aggs = [aggregate_redirection(rows, level) if rows is not None else {} for rows in period_rows]
+    keys = list(dict.fromkeys(k for agg in aggs for k in agg))
+    rows = []
+    for key in keys:
+        entries = [agg.get(key, {}) for agg in aggs]
+        meta = next((x for x in entries if x), {})
+        item = {"key": key, "division": meta.get("division", ""), "label": meta.get("label", "")}
+        for idx, entry in enumerate(entries, 1):
+            received = entry.get("received", 0.0)
+            redirected = entry.get("redirected", 0.0)
+            item[f"r{idx}"] = received
+            item[f"d{idx}"] = redirected
+            item[f"p{idx}"] = sd(redirected, received)
+        # Compare the last two supplied periods. If Period 1 is omitted,
+        # the two uploaded files are still treated as Period 2 and Period 3.
+        rows.append(item)
+    count = len(period_rows)
+    latest, previous = count, count - 1
+    for item in rows:
+        item["change"] = item[f"p{latest}"] - item[f"p{previous}"]
+    sort_map = {
+        "% Inc/Dec": lambda r: r["change"],
+        "Period 3 - Redirection %": lambda r: r[f"p{latest}"],
+        "Period 2 - Redirection %": lambda r: r[f"p{previous}"],
+        "Division Name (A-Z)": lambda r: r["division"].lower(),
+        "Sub Division / Office Name (A-Z)": lambda r: r["label"].lower(),
+        "Period 2 - Received": lambda r: r[f"r{previous}"],
+        "Period 3 - Received": lambda r: r[f"r{latest}"],
+        "Period 2 - Redirected": lambda r: r[f"d{previous}"],
+        "Period 3 - Redirected": lambda r: r[f"d{latest}"],
+    }
+    rows.sort(key=sort_map.get(sort_by, lambda r: r["change"]), reverse=descending)
+    totals = {}
+    for idx in range(1, len(period_rows) + 1):
+        totals[f"r{idx}"] = sum(r[f"r{idx}"] for r in rows)
+        totals[f"d{idx}"] = sum(r[f"d{idx}"] for r in rows)
+        totals[f"p{idx}"] = sd(totals[f"d{idx}"], totals[f"r{idx}"])
+    totals["change"] = totals[f"p{len(period_rows)}"] - totals[f"p{len(period_rows)-1}"]
+    return rows, totals
+
+
+def redirection_preview_table_3p(rows, total, level, period_labels):
+    name_head = "Sub Division Name" if level == "Sub Division" else "Office Name" if level == "Office" else None
+    cols = ["S.No.", "Division Name"] + ([name_head] if name_head else [])
+    for label in period_labels:
+        cols += [f"{label} Received", f"{label} Redirected", f"{label} Redirection %"]
+    cols += ["% Inc/Dec (Period 3 - Period 2)"]
+    table = []
+    for i, r in enumerate(rows, 1):
+        base = [i, r["division"]]
+        if name_head: base.append(r["label"])
+        for idx in range(1, len(period_labels)+1):
+            base += [r[f"r{idx}"], r[f"d{idx}"], r[f"p{idx}"]]
+        base += [r["change"]]
+        table.append(base)
+    base = ["", "Total"]
+    if name_head: base.append("HQR")
+    for idx in range(1, len(period_labels)+1):
+        base += [total[f"r{idx}"], total[f"d{idx}"], total[f"p{idx}"]]
+    base += [total["change"]]
+    table.append(base)
+    return cols, table
+
+
+def write_redirection_level_sheet_3p(ws, title, period_dates, level, rows, total):
+    period_labels = [d.strftime("%b-%y") for d in period_dates]
+    cols, table = redirection_preview_table_3p(rows, total, level, period_labels)
+    label_count = 2 if level == "Division" else 3
+    n = 3
+    period_count = len(period_dates)
+    change_col = label_count + period_count*n + 1
+    def put(r, c, value, fill=None, bold=False, color=None, fmt=None, size=11):
+        cell = ws.cell(r, c, value)
+        cell.border = BOX
+        cell.font = Font(name="Calibri", size=size, bold=bold, color=color)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        if fill: cell.fill = fill
+        if fmt: cell.number_format = fmt
+    put(1, 1, title, bold=True, size=18)
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=label_count)
+    fills = [BLUE, CREAM, PatternFill("solid", fgColor="E2F0D9")]
+    for idx, d in enumerate(period_dates):
+        base = label_count + 1 + idx*n
+        put(1, base, d.strftime("%b-%y"), fills[idx], True, size=16)
+        ws.merge_cells(start_row=1, start_column=base, end_row=1, end_column=base+n-1)
+    put(1, change_col, "", GOOD)
+    for j, h in enumerate(cols[:label_count], 1): put(2, j, h, YELLOW, True)
+    metric_heads = ["Received", "Redirected", "Redirection %"]
+    for idx in range(period_count):
+        base = label_count + 1 + idx*n
+        for j, h in enumerate(metric_heads): put(2, base+j, h, fills[idx], True)
+    put(2, change_col, "% Inc/Dec", BAD, True, color="C00000")
+    for i, row in enumerate(table, 3):
+        is_total = i == len(table) + 2
+        for j, value in enumerate(row, 1):
+            fill = YELLOW if is_total else None
+            if not is_total and label_count < j < change_col:
+                period_idx = (j-label_count-1)//n
+                fill = fills[period_idx]
+            fmt = "0.00%" if (j > label_count and (j-label_count-1)%3 == 2 and j < change_col) or j == change_col else ("#,##0" if j > label_count else None)
+            color = None
+            if j == change_col:
+                fill, color = ((GOOD, "006100") if value < 0 else (BAD, "9C0006") if value > 0 else (fill, None))
+            put(i, j, value, fill, is_total, color, fmt)
+    ws.row_dimensions[1].height, ws.row_dimensions[2].height = 34, 32
+    ws.column_dimensions["A"].width = 8
+    ws.column_dimensions["B"].width = 26
+    if label_count == 3: ws.column_dimensions["C"].width = 30
+    for col in range(label_count+1, change_col+1): ws.column_dimensions[L(col)].width = 16
+    ws.freeze_panes = f"{L(label_count+1)}3"
+    ws.sheet_view.showGridLines = False
+
+
+def redirection_level_workbook_3p(title, period_dates, period_rows, levels, sort_by, descending):
+    wb = Workbook()
+    wb.remove(wb.active)
+    previews = {}
+    labels = [d.strftime("%b-%y") for d in period_dates]
+    for level in levels:
+        rows, total = make_redirection_level_rows_3p(period_rows, level, sort_by, descending)
+        sheet_name = {"Division": "Division-wise", "Sub Division": "Sub Division-wise", "Office": "Office-wise"}[level]
+        ws = wb.create_sheet(sheet_name)
+        write_redirection_level_sheet_3p(ws, title, period_dates, level, rows, total)
+        cols, table = redirection_preview_table_3p(rows, total, level, labels)
+        previews[sheet_name] = pd.DataFrame(table, columns=cols)
+    return to_bytes(wb), previews
+
 def page_day(st):
     sb = st.sidebar
     sb.divider()
     sb.header("Dates")
     today = datetime.date.today()
-    d1 = sb.date_input("Earlier date", today - datetime.timedelta(days=2), key="dd_d1")
-    d2 = sb.date_input("Later date", today - datetime.timedelta(days=1), key="dd_d2")
+    d0 = sb.date_input("Period 1 date (optional)", today - datetime.timedelta(days=3), key="dd_d0")
+    d1 = sb.date_input("Period 2 date", today - datetime.timedelta(days=2), key="dd_d1")
+    d2 = sb.date_input("Period 3 date (latest)", today - datetime.timedelta(days=1), key="dd_d2")
     sb.divider()
     sb.header("Upload Report Files")
-    f1 = sb.file_uploader("Earlier date file", type=["csv", "xlsx"], key="dd_f1")
-    f2 = sb.file_uploader("Later date file", type=["csv", "xlsx"], key="dd_f2")
+    f0 = sb.file_uploader("Period 1 file (optional; shown for reference)", type=["csv", "xlsx"], key="dd_f0")
+    f1 = sb.file_uploader("Period 2 file", type=["csv", "xlsx"], key="dd_f1")
+    f2 = sb.file_uploader("Period 3 file (latest; compared with Period 2)", type=["csv", "xlsx"], key="dd_f2")
     sb.divider()
     sb.header("Offices and Format")
     grp = sb.selectbox("Offices to include", [ALL_OFFICES] + list(GROUPS) + [LIST_GROUP], key="dd_grp")
@@ -2818,11 +2950,10 @@ def page_day(st):
     order = sb.radio("Order", ORDERS, index=0 if fmt == FORMATS[0] else 1, key="dd_order")
     title = sb.text_input("Report title", "Speed Post Document", key="dd_title")
     st.title("Day-wise Comparison - Redirection / Missent")
-    st.info("Upload the full all-offices raw file for the **earlier date** and the **later date** (same product). "
-            "Choose All offices, DCs, NDCs, NDCs + DCs, or the custom office list. For Redirection, select Division-wise, "
-            "Sub Division-wise and/or Office-wise output. Each date is shown as its own column group with "
-            "Received, Redirected and Redirection %. The % Inc/Dec column is later date minus earlier date; "
-            "a decrease is highlighted green and an increase red. Excel sheets are generated at each selected level.")
+    st.info("Upload Period 2 and Period 3 raw files; Period 1 is optional and shown as an additional reference column group. "
+            "The % Inc/Dec is calculated from Period 3 minus Period 2. Choose All offices, DCs, NDCs, NDCs + DCs, "
+            "or the custom office list. For Redirection, select Division-wise, Sub Division-wise and/or Office-wise output. "
+            "Each uploaded period shows Received, Redirected and Redirection %. A decrease is highlighted green and an increase red.")
     if not (f1 and f2):
         return
     try:
@@ -2841,10 +2972,25 @@ def page_day(st):
             if not selected_levels:
                 st.warning("Select at least one report level.")
                 return
-            data, previews = redirection_level_workbook(title, d1, d2, raw1, raw2, selected_levels, sort_by,
-                                                        order == ORDERS[1])
-            st.caption(f"{len(raw1)} earlier-date office records and {len(raw2)} later-date office records; "
-                       f"{len(previews)} report sheet(s).")
+            period_rows = [read_day_hierarchy(f0) if f0 else None, raw1, raw2]
+            if f0:
+                period_rows[0] = [r for r in period_rows[0] if (is_all or (okey(r["office"]) in {okey(n) for n in names} if is_list else GROUPS[grp].search(r["office"]))) ]
+            # Apply the same office selection to the two required periods.
+            if is_list:
+                wanted = {okey(n) for n in names}
+                period_rows = [([r for r in rr if okey(r["office"]) in wanted] if rr is not None else None) for rr in period_rows]
+            elif not is_all:
+                rx = GROUPS[grp]
+                period_rows = [([r for r in rr if rx.search(r["office"])] if rr is not None else None) for rr in period_rows]
+            if any(rr is not None and not rr for rr in period_rows):
+                raise ValueError("No matching offices were found in one of the uploaded files. Check the office selection.")
+            period_dates = ([d0, d1, d2] if f0 else [d1, d2])
+            active_rows = ([period_rows[0], period_rows[1], period_rows[2]] if f0 else [period_rows[1], period_rows[2]])
+            # The optional first period is retained in the report, but only Period 2 vs Period 3 is compared.
+            data, previews = redirection_level_workbook_3p(title, period_dates, active_rows, selected_levels, sort_by,
+                                                           order == ORDERS[1])
+            st.caption(f"{sum(len(rr) for rr in active_rows)} office-period records; "
+                       f"{len(previews)} report sheet(s). Period 3 minus Period 2 is used for Inc/Dec.")
             st.download_button("Download Redirection Comparison (Excel)", data,
                                "Redirection_Comparison.xlsx", XLSX, type="primary")
             if len(previews) > 1:
